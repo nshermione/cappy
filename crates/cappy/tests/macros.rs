@@ -202,6 +202,20 @@ fn singleton_is_shared_and_new_is_separate() {
     ints.value.set(0);
 }
 
+#[test]
+fn store_copy_shares_one_slot() {
+    let context = {
+        Application::new();
+        Context::current()
+    };
+    let shared = context.use_store(SharedCount);
+    let first = shared;
+    let second = shared;
+    first.count.set(1);
+    assert_eq!(second.count.get(), 1);
+    assert_eq!(context.use_store(SharedCount).count.get(), 1);
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Reactive)]
 struct Label(String);
 
@@ -212,7 +226,6 @@ enum Mode {
     Two,
 }
 
-#[derive(Copy)]
 #[store]
 struct Screen {
     tab: Mode,

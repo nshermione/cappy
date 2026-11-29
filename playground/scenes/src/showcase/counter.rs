@@ -17,15 +17,11 @@ impl Component for CounterTab {
         let mirror = use_store(Counter);
         let local = use_local_store(Counter);
         let name = reactive(String::new());
-        let open_popup = {
-            let shared = shared.clone();
-            move |_: &cappy::ClickEvent| {
-                let shared = shared.clone();
-                Context::current().open_surface(
-                    SurfaceOptions::new("Counter").with_size(320.0, 200.0),
-                    move |id| popup_window(shared.clone(), id),
-                );
-            }
+        let open_popup = move |_: &cappy::ClickEvent| {
+            Context::current().open_surface(
+                SurfaceOptions::new("Counter").with_size(320.0, 200.0),
+                move |id| popup_window(shared, id),
+            );
         };
         element! {
             div(class = [ThemeClass::Card, Class::Grow]) {

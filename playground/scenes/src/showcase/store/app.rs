@@ -3,7 +3,6 @@
 
 use cappy::prelude::*;
 
-#[derive(Copy)]
 #[store]
 pub struct AppStore {
     pub debug: bool,

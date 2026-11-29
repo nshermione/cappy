@@ -8,6 +8,7 @@
 //! - `stylesheet!` defines those class names together with their style rules.
 //! - `#[style_token(Type)]` turns a fieldless enum into named slots of one value type.
 //! - `#[store]` rewrites a struct in place so each field is tracked and the struct keeps its name.
+//!   The struct is [`Copy`](core::marker::Copy). Moving it copies the field handles.
 //!   `cx.use_store(Type)` returns the one value of that struct in the context.
 //!   `cx.use_local_store(Type)` builds a separate one from the same field defaults.
 //! - `#[component]` is a reactive struct whose plain fields are state, `#[prop]` fields are inputs,
@@ -118,7 +119,7 @@ pub fn derive_class_name(input: TokenStream) -> TokenStream {
 /// [`Reactive`](cappy::Reactive) handle, or from a nested `#[store]` struct.
 /// `cx.use_local_store(Type)` builds another value the same way and does not touch the singleton.
 /// `new` still builds a separate instance from explicit field values.
-/// The struct stays [`Clone`](core::clone::Clone) when every tracked field is.
+/// The struct is [`Copy`](core::marker::Copy). Moving it copies the field handles.
 ///
 /// A `#[component]` struct is already tracked. Remove `#[store]` from it.
 #[proc_macro_attribute]

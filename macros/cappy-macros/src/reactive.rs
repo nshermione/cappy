@@ -1,6 +1,10 @@
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Data, DeriveInput, Field, Fields, Generics, Ident, spanned::Spanned};
+use syn::punctuated::Punctuated;
+use syn::{
+    Attribute, Data, DeriveInput, Field, Fields, Generics, Ident, Token, parse_quote,
+    spanned::Spanned,
+};
 
 pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     if let Some(attr) = input
@@ -16,7 +20,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let fields = named_fields(input, "#[store]")?;
     let vis = &input.vis;
     let name = &input.ident;
-    let attrs = &input.attrs;
+    let attrs = without_clone_copy_derives(&input.attrs)?;
     let mut generics = with_into_reactive(&input.generics);
     let copy_types: Vec<TokenStream> = fields
         .iter()
@@ -28,7 +32,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     {
         let predicates = &mut generics.make_where_clause().predicates;
         for ty in &copy_types {
-            predicates.push(syn::parse_quote!(#ty: ::core::clone::Clone));
+            predicates.push(syn::parse_quote!(#ty: ::core::marker::Copy));
         }
     }
     let (impl_generics, type_generics, where_clause) = generics.split_for_impl();
@@ -47,7 +51,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let singleton = singleton_impl(name, &generics, &fields);
 
     Ok(quote! {
-        #[derive(Clone)]
+        #[derive(Clone, Copy)]
         #(#attrs)*
         #vis struct #name #impl_generics #where_clause {
             #(#reactive_fields)*
@@ -119,6 +123,32 @@ fn singleton_impl(name: &Ident, generics: &Generics, fields: &[&Field]) -> Token
     }
 }
 
+/// Drops `Clone` and `Copy` when a derive is still on the token stream. The macro emits both,
+/// and a second derive would conflict. Rustc sometimes applies a derive after this macro
+/// without leaving it here; those call sites must not write `#[derive(Copy)]`.
+fn without_clone_copy_derives(attrs: &[Attribute]) -> syn::Result<Vec<Attribute>> {
+    let mut kept_attrs = Vec::with_capacity(attrs.len());
+    for attr in attrs {
+        if !attr.path().is_ident("derive") {
+            kept_attrs.push(attr.clone());
+            continue;
+        }
+        let paths: Punctuated<syn::Path, Token![,]> =
+            attr.parse_args_with(Punctuated::parse_terminated)?;
+        let original_len = paths.len();
+        let kept: Vec<_> = paths
+            .into_iter()
+            .filter(|path| !path.is_ident("Clone") && !path.is_ident("Copy"))
+            .collect();
+        if kept.len() == original_len {
+            kept_attrs.push(attr.clone());
+        } else if !kept.is_empty() {
+            kept_attrs.push(parse_quote!(#[derive(#(#kept),*)]));
+        }
+    }
+    Ok(kept_attrs)
+}
+
 pub(crate) fn named_fields<'a>(
     input: &'a DeriveInput,
     macro_name: &str,
@@ -146,8 +176,8 @@ pub(crate) fn with_into_reactive(generics: &Generics) -> Generics {
     generics
 }
 
-/// `IntoReactive` for a tracked struct. `copy_types` is unused; handles are [`Clone`](Clone), not
-/// [`Copy`](Copy).
+/// `IntoReactive` for a tracked struct. `copy_types` is unused here.
+/// A `#[store]` struct derives [`Copy`](Copy) because each field handle is [`Copy`](Copy).
 pub(crate) fn tracked_impls(
     name: &Ident,
     generics: &Generics,

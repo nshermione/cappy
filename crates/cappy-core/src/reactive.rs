@@ -7,7 +7,8 @@
 //! runtime.
 //!
 //! [`Context::reactive`] turns a primitive into a [`Reactive`] handle. `#[store]` on a struct keeps the
-//! struct's name and tracks each field. A value that is already reactive is returned as itself.
+//! struct's name and tracks each field. The struct is [`Copy`] because each field is a [`Copy`]
+//! handle. A value that is already reactive is returned as itself.
 //! `cx.use_store(Type)` returns the one value of that struct stored in the context.
 //! `cx.use_local_store(Type)` builds a new one. Its fields start the same way, and it is not the
 //! singleton.
