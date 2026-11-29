@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::marker::PhantomData;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 use cappy_style::Theme;
 
@@ -309,6 +310,8 @@ pub(crate) struct Runtime {
     metrics_stack: RefCell<Vec<Signal<crate::metrics::WindowMetrics>>>,
     /// Board of the first UI. Writes from outside an update land here.
     primary_board: RefCell<Option<Weak<GeometryBoard>>>,
+    /// Mixer for this application. Empty until [`crate::SoundBus::install`] or a host binds one.
+    pub(crate) sound: RefCell<Option<Arc<crate::sound::SoundBus>>>,
 }
 
 struct ThemeSlot {
@@ -1310,8 +1313,8 @@ where
     }
 }
 
-impl<T: 'static> IntoReactive for std::sync::Arc<T> {
-    type Output = Reactive<std::sync::Arc<T>>;
+impl<T: 'static> IntoReactive for Arc<T> {
+    type Output = Reactive<Arc<T>>;
 
     fn into_reactive(self) -> Self::Output {
         Reactive::new(self)

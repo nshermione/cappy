@@ -512,6 +512,68 @@ fn the_canvas_tab_redraws_its_stage_and_stops_when_left() {
 }
 
 #[test]
+fn the_sound_tab_keeps_a_hidden_tone_and_stops_when_removed() {
+    let mut harness = harness();
+    let bus = cappy::SoundBus::install();
+    open_tab(&mut harness, "tab-sound");
+    assert_eq!(
+        harness.text("sound-status"),
+        "Mounted · playing · looping · volume 50%"
+    );
+    assert!(bus_peak(&bus) > 0.05);
+
+    harness.click("sound-pause");
+    harness.update();
+    assert_eq!(
+        harness.text("sound-status"),
+        "Mounted · paused · looping · volume 50%"
+    );
+    assert_eq!(bus_peak(&bus), 0.0);
+
+    harness.click("sound-pause");
+    harness.update();
+    harness.click("sound-hide");
+    harness.update();
+    assert_eq!(
+        harness.text("sound-status"),
+        "Hidden, still playing · playing · looping · volume 50%"
+    );
+    assert!(bus_peak(&bus) > 0.05);
+
+    harness.click("sound-mount");
+    harness.update();
+    assert_eq!(
+        harness.text("sound-status"),
+        "Removed, stopped · playing · looping · volume 50%"
+    );
+    assert_eq!(bus_peak(&bus), 0.0);
+
+    harness.click("sound-play");
+    harness.update();
+    assert!(bus_peak(&bus) > 0.05);
+    harness.click("sound-stop");
+    harness.update();
+    assert_eq!(bus_peak(&bus), 0.0);
+
+    open_tab(&mut harness, "tab-counter");
+    assert_eq!(bus_peak(&bus), 0.0);
+    open_tab(&mut harness, "tab-sound");
+    assert!(bus_peak(&bus) > 0.05);
+}
+
+fn bus_peak(bus: &cappy::SoundBus) -> f32 {
+    let mut buffer = [0.0; 960];
+    let mut peak = 0.0_f32;
+    for _ in 0..4 {
+        bus.render(&mut buffer);
+        for sample in buffer {
+            peak = peak.max(sample.abs());
+        }
+    }
+    peak
+}
+
+#[test]
 fn resizing_across_a_size_class_restyles_the_tab_bar() {
     let mut harness = harness();
     let tab_bar = harness.node("tab-bar");

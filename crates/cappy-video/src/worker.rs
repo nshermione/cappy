@@ -7,13 +7,18 @@ use std::time::Duration;
 use crate::decode::FfmpegDecoder;
 use crate::packet::{EncodedPacket, PacketSource, Pull, StreamConfig};
 use crate::session::Session;
-use crate::sound::{self, AudioDecoder};
+use crate::sound::AudioDecoder;
 
 /// Audio packets kept while the device buffer is full, so the picture queue can still move.
 const PARKED_AUDIO: usize = 256;
 /// Video packets held while two pictures are already queued, so audio packets behind them
 /// can still reach the device. Without this the clock never starts and the queue never drains.
-const STAGED_VIDEO: usize = 16;
+const STAGED_VIDEO: usize = 64;
+/// Hard stop so a stream that never fills the cushion cannot stage the whole file.
+const STAGED_VIDEO_CAP: usize = 256;
+/// Below this, picture pacing waits. Encoded packets are already in the forward buffer;
+/// leaving them unread while the screen queue is full lets the soundtrack underrun with the picture.
+const AUDIO_CUSHION: Duration = Duration::from_millis(400);
 
 pub(crate) fn run(
     mut source: Box<dyn PacketSource>,
@@ -30,24 +35,16 @@ pub(crate) fn run(
         },
         None => None,
     };
-    if source.can_rewind() && session.wants_previews() {
-        let Some(decoder) = decoder.as_mut() else {
-            session.mark_finished();
-            return;
-        };
-        collect_previews(source.as_mut(), decoder, &session);
-        source.rewind();
-        decoder.reset();
-    }
     let mut audio_decoder: Option<AudioDecoder> = None;
-    if session.wants_audio() {
-        sound::open_speaker(&session);
-    }
     let mut parked: VecDeque<EncodedPacket> = VecDeque::new();
     let mut staged: VecDeque<EncodedPacket> = VecDeque::new();
+    let mut pending: VecDeque<crate::decode::FrameOut> = VecDeque::new();
     let mut last_published: Option<Duration> = None;
     let mut saw_end = false;
     loop {
+        if source.audio_facts().is_some() {
+            session.note_soundtrack();
+        }
         if session.stopped() {
             break;
         }
@@ -58,10 +55,23 @@ pub(crate) fn run(
         }
         if session.seek_pending() {
             staged.clear();
+            pending.clear();
         }
-        let decode_video =
-            !session.queue_full() || session.seek_pending() || !session.holds_picture_queue();
+        let grows = decoder.as_ref().map(FfmpegDecoder::grows).unwrap_or(0);
+        let pictures_waiting = flush_pending(&mut pending, &session, grows, &mut last_published);
+        let audio_starving = audio_needs_packets(&session);
+        if pictures_waiting && !audio_starving {
+            session.wait_timeout(Duration::from_millis(20));
+            continue;
+        }
+        let decode_video = !audio_starving
+            && (!session.queue_full() || session.seek_pending() || !session.holds_picture_queue());
+        if !decode_video && staged.len() >= STAGED_VIDEO_CAP {
+            session.wait_timeout(Duration::from_millis(20));
+            continue;
+        }
         let staging_full = !decode_video
+            && !audio_starving
             && (staged.len() >= STAGED_VIDEO
                 || (session.pcm_full() && parked.len() >= PARKED_AUDIO));
         if staging_full {
@@ -98,6 +108,7 @@ pub(crate) fn run(
                 decoder.push(&packet, max_edge)
             }
             Pull::Reset => {
+                pending.clear();
                 if let Some(decoder) = decoder.as_mut() {
                     decoder.reset();
                 }
@@ -114,6 +125,20 @@ pub(crate) fn run(
                 session.wait();
                 continue;
             }
+            Pull::Ended if !staged.is_empty() => {
+                // The reader finished, but video packets pulled while the queue was full
+                // are still here. Decode those before flushing the decoder.
+                if !decode_video {
+                    session.wait_timeout(Duration::from_millis(20));
+                    Vec::new()
+                } else {
+                    let packet = staged.pop_front().expect("staged");
+                    match ready_decoder(&mut decoder, source.as_ref()) {
+                        Some(decoder) => decoder.push(&packet, max_edge),
+                        None => Vec::new(),
+                    }
+                }
+            }
             Pull::Ended if saw_end => {
                 session.clear_accurate();
                 session.mark_finished();
@@ -129,11 +154,36 @@ pub(crate) fn run(
                 }
             }
         };
+        pending.extend(frames);
+        // Publish in this turn. The next loop drops pending when a seek is waiting,
+        // so a frame left until then would never reach the screen.
         let grows = decoder.as_ref().map(FfmpegDecoder::grows).unwrap_or(0);
-        for frame in frames {
-            session.publish(frame, grows, &mut last_published);
-        }
+        let _blocked = flush_pending(&mut pending, &session, grows, &mut last_published);
     }
+}
+
+/// Publishes pictures until the screen queue is full. Frames that do not fit stay queued,
+/// so one packet that decodes several pictures does not throw the rest away.
+/// Returns true when pictures are still waiting.
+fn flush_pending(
+    pending: &mut VecDeque<crate::decode::FrameOut>,
+    session: &Session,
+    grows: u32,
+    last_published: &mut Option<Duration>,
+) -> bool {
+    while !pending.is_empty() {
+        let pacing = session.holds_picture_queue();
+        if pacing && session.queue_full() {
+            return true;
+        }
+        let frame = pending.pop_front().expect("frame");
+        session.publish(frame, grows, last_published);
+    }
+    false
+}
+
+fn audio_needs_packets(session: &Session) -> bool {
+    session.audio_live() && session.pcm_started() && session.pcm_below(AUDIO_CUSHION)
 }
 
 fn park_audio(parked: &mut VecDeque<EncodedPacket>, packet: EncodedPacket) {
@@ -188,20 +238,4 @@ fn ready_decoder<'a>(
             .and_then(|config| FfmpegDecoder::open(&config).ok());
     }
     decoder.as_mut()
-}
-
-fn collect_previews(source: &mut dyn PacketSource, decoder: &mut FfmpegDecoder, session: &Session) {
-    loop {
-        match source.pull() {
-            Pull::Packet(packet) if packet.key => {
-                for frame in decoder.push(&packet, 160) {
-                    session.store_preview(frame);
-                }
-                decoder.reset();
-            }
-            Pull::Packet(_) => {}
-            Pull::Reset => decoder.reset(),
-            Pull::Idle | Pull::Ended => break,
-        }
-    }
 }

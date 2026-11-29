@@ -480,6 +480,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "cappy-sound"
+version = "0.1.0"
+dependencies = [
+ "cappy-core",
+ "cpal",
+]
+
+[[package]]
 name = "cappy-style"
 version = "0.1.0"
 dependencies = [
@@ -516,7 +524,6 @@ dependencies = [
  "cappy-core",
  "cappy-dsl",
  "cbc",
- "cpal",
  "ffmpeg-next",
  "ureq",
 ]
@@ -529,6 +536,7 @@ dependencies = [
  "cappy-core",
  "cappy-host",
  "cappy-render",
+ "cappy-sound",
  "cappy-text",
  "getrandom 0.3.4",
  "log",

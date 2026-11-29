@@ -8,9 +8,10 @@ use crate::reactive::{live_signal_count, signal_is_alive, signal_subscriber_coun
 use crate::{
     Application, ButtonState, CanvasTick, Component, Context, Dynamic, Element, FocusScope,
     ImeEvent, InputEvent, IntoElement, Key, KeyEvent, Modifiers, PointerButton, PointerPhase,
-    Signal, Singleton, SingletonOf, Slot, SurfaceCommand, SurfaceOptions, canvas, div, for_each,
-    fragment, if_else, input, list_window, on_before_mount, on_before_unmount, on_mounted,
-    on_unmounted, on_updated, show, slot, text, text_dyn, use_metrics, use_store,
+    Signal, Singleton, SingletonOf, Slot, SoundBus, SoundClip, SurfaceCommand, SurfaceOptions,
+    canvas, div, for_each, fragment, if_else, input, list_window, on_before_mount,
+    on_before_unmount, on_mounted, on_unmounted, on_updated, play_sound, show, slot, sound, text,
+    text_dyn, use_metrics, use_store,
 };
 use cappy_style::{
     Background, Color, Corners, Edges, FlexDirection, Overflow, SizeClass, StyleRefinement,
@@ -6002,4 +6003,72 @@ fn metrics_if_else_swaps_only_when_the_class_changes() {
     let compact = ui.find_by_key("mode").unwrap();
     assert_ne!(compact, wide);
     assert_eq!(ui.node_text(compact), Some("compact"));
+}
+
+fn tone(first: f32, second: f32) -> SoundClip {
+    SoundClip::pcm(&[first, first, second, second], 2, 48_000)
+}
+
+fn hear(bus: &SoundBus) -> f32 {
+    let mut out = [0.0; 2];
+    bus.render(&mut out);
+    out[0]
+}
+
+#[test]
+fn hiding_a_sound_keeps_it_and_removing_it_stops_it() {
+    let ctx = context();
+    let bus = SoundBus::install();
+    let visible = ctx.reactive(true);
+    let alive = ctx.reactive(true);
+    let mut ui = Ui::new(
+        if_else(
+            move || alive.get(),
+            move || show(move || visible.get(), move || sound(tone(0.2, 0.4))),
+            || div(),
+        ),
+        Theme::light(),
+    );
+    ui.update(VIEWPORT);
+    assert!((hear(&bus) - 0.2).abs() < 1.0e-4);
+
+    visible.set(false);
+    ui.update(VIEWPORT);
+    assert!((hear(&bus) - 0.4).abs() < 1.0e-4);
+
+    alive.set(false);
+    ui.update(VIEWPORT);
+    assert_eq!(hear(&bus), 0.0);
+}
+
+#[test]
+fn a_paused_sound_resumes_where_it_paused() {
+    let ctx = context();
+    let bus = SoundBus::install();
+    let playing = ctx.reactive(true);
+    let mut ui = Ui::new(sound(tone(0.2, 0.7)).playing(playing), Theme::light());
+    ui.update(VIEWPORT);
+    assert!((hear(&bus) - 0.2).abs() < 1.0e-4);
+
+    playing.set(false);
+    ui.update(VIEWPORT);
+    assert_eq!(hear(&bus), 0.0);
+
+    playing.set(true);
+    ui.update(VIEWPORT);
+    assert!((hear(&bus) - 0.7).abs() < 1.0e-4);
+}
+
+#[test]
+fn play_sound_does_not_need_an_element() {
+    let _ctx = context();
+    let bus = SoundBus::install();
+    let handle = play_sound(tone(0.3, 0.6));
+    assert!((hear(&bus) - 0.3).abs() < 1.0e-4);
+    drop(handle);
+    assert!((hear(&bus) - 0.6).abs() < 1.0e-4);
+    let handle = play_sound(tone(0.5, 0.5));
+    handle.stop();
+    assert!(handle.finished());
+    assert_eq!(hear(&bus), 0.0);
 }

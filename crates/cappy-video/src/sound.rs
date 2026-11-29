@@ -1,14 +1,8 @@
-//! Audio decode and the output device. Both stay closed unless the opener asked for sound.
-//! The device stream is not movable, so it stays on its own thread. Play and pause are messages.
+//! Audio decode. The samples are pulled by the application's sound bus, not by a private device.
 
-use std::sync::mpsc::{Receiver, SyncSender};
-use std::sync::{Arc, Weak};
-
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use ffmpeg_next as ffmpeg;
 
 use crate::packet::{AudioCodec, AudioFacts, EncodedPacket};
-use crate::session::Session;
 
 pub(crate) struct AudioDecoder {
     decoder: ffmpeg::decoder::Audio,
@@ -120,106 +114,4 @@ fn output_layout(channels: u16) -> ffmpeg::ChannelLayout {
     } else {
         ffmpeg::ChannelLayout::STEREO
     }
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum SpeakerCmd {
-    Play,
-    Pause,
-}
-
-/// Opens the default output device on a thread that keeps the stream.
-/// A missing device leaves the picture clock on wall time.
-pub(crate) fn open_speaker(session: &Arc<Session>) -> bool {
-    if session.manual_output() {
-        return true;
-    }
-    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
-    let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
-    let weak = Arc::downgrade(session);
-    let playing = session.playing() && !session.muted();
-    std::thread::spawn(move || speaker_thread(weak, playing, ready_tx, cmd_rx));
-    let Ok(Some((channels, rate))) = ready_rx.recv() else {
-        return false;
-    };
-    session.prepare_audio(channels, rate);
-    session.store_speaker(cmd_tx);
-    true
-}
-
-fn speaker_thread(
-    session: Weak<Session>,
-    playing: bool,
-    ready: SyncSender<Option<(u16, u32)>>,
-    commands: Receiver<SpeakerCmd>,
-) {
-    let Ok(device) = default_device() else {
-        let _ = ready.send(None);
-        return;
-    };
-    let Some((config, channels, rate)) = f32_config(&device) else {
-        let _ = ready.send(None);
-        return;
-    };
-    let callback_session = Weak::clone(&session);
-    let stream = device.build_output_stream(
-        &config,
-        move |data: &mut [f32], _| {
-            let Some(session) = callback_session.upgrade() else {
-                data.fill(0.0);
-                return;
-            };
-            session.render_audio(data);
-        },
-        |_error| {},
-        None,
-    );
-    let Ok(stream) = stream else {
-        let _ = ready.send(None);
-        return;
-    };
-    let started = if playing {
-        stream.play().is_ok()
-    } else {
-        stream.pause().is_ok()
-    };
-    if !started {
-        let _ = ready.send(None);
-        return;
-    }
-    if ready.send(Some((channels, rate))).is_err() {
-        return;
-    }
-    while let Ok(command) = commands.recv() {
-        match command {
-            SpeakerCmd::Play => {
-                let _ = stream.play();
-            }
-            SpeakerCmd::Pause => {
-                let _ = stream.pause();
-            }
-        }
-    }
-}
-
-fn default_device() -> Result<cpal::Device, String> {
-    cpal::default_host()
-        .default_output_device()
-        .ok_or_else(|| "no audio device".to_owned())
-}
-
-fn f32_config(device: &cpal::Device) -> Option<(cpal::StreamConfig, u16, u32)> {
-    let configs = device.supported_output_configs().ok()?;
-    for range in configs {
-        let channels = range.channels();
-        if channels != 1 && channels != 2 {
-            continue;
-        }
-        if range.sample_format() != cpal::SampleFormat::F32 {
-            continue;
-        }
-        let picked = range.with_max_sample_rate();
-        return Some((picked.config(), picked.channels(), picked.sample_rate().0));
-    }
-    None
 }

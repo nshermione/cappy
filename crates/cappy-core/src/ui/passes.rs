@@ -21,6 +21,25 @@ use crate::paint::{
 
 const LAYOUT_OUT_OF_SYNC: &str = "layout tree is out of sync with the node tree";
 
+/// Walks toward pictures still in the live queue. When those pictures are all ahead of
+/// the playhead, the in-between frames were dropped, so the clock lands on the queue
+/// instead of stepping through times it can no longer show.
+fn cap_clock(
+    source: &crate::VideoSource,
+    elapsed: std::time::Duration,
+    advanced: std::time::Duration,
+) -> std::time::Duration {
+    if let Some((oldest, newest)) = source.queued_bounds() {
+        let stepped = advanced.min(newest);
+        if stepped < oldest { oldest } else { stepped }
+    } else {
+        match source.latest_pts() {
+            Some(ready) => advanced.min(ready),
+            None => elapsed,
+        }
+    }
+}
+
 impl Ui {
     pub(super) fn mark_style_dirty(&mut self, node: NodeId) {
         self.nodes[node.index()].style_dirty = true;
@@ -125,7 +144,12 @@ impl Ui {
     /// The root fills the viewport unless its style gives it an explicit size.
     pub(super) fn layout_style_of(&self, node: NodeId) -> LayoutStyle {
         let mut style = self.nodes[node.index()].style.layout.clone();
-        if self.nodes[node.index()].suppressed {
+        if self.nodes[node.index()].suppressed
+            || matches!(
+                self.nodes[node.index()].content,
+                super::NodeContent::Sound { .. }
+            )
+        {
             style.display = Display::None;
         }
         if node == self.root {
@@ -161,7 +185,8 @@ impl Ui {
         let was_none = self.nodes[id.index()].style.layout.display == Display::None;
         let size = self.metrics.with_untracked(|metrics| metrics.size_class);
         let node = &self.nodes[id.index()];
-        let resolved = self.theme.get().resolve(
+        let is_sound = matches!(node.content, super::NodeContent::Sound { .. });
+        let mut resolved = self.theme.get().resolve(
             parent_text,
             &node.all_classes(),
             &node.effective_inline_style(),
@@ -169,6 +194,9 @@ impl Ui {
             size,
             node.stylesheet.as_deref(),
         );
+        if is_sound {
+            resolved.layout.display = Display::None;
+        }
         let change = resolved.diff(&node.style);
         let pointer_changed = resolved.pointer_events != node.style.pointer_events;
         let is_text = node.is_text();
@@ -795,7 +823,7 @@ impl Ui {
                                 opacity,
                             }));
                         }
-                        super::NodeContent::Container => {}
+                        super::NodeContent::Container | super::NodeContent::Sound { .. } => {}
                         super::NodeContent::Canvas(state) => {
                             let commands = state.commands.clone();
                             let content = text_content_rect(node, space);
@@ -1257,7 +1285,7 @@ impl Ui {
                     *anchor = epoch;
                     *elapsed = at;
                     let next = source.picture_at(at);
-                    if next.generation != *shown {
+                    if !(next.generation == 0 && *shown != 0) && next.generation != *shown {
                         *shown = next.generation;
                         *picture = next;
                         changed.push(index);
@@ -1308,10 +1336,7 @@ impl Ui {
                             now.saturating_duration_since(previous),
                             rate,
                         );
-                    let next = match source.latest_pts() {
-                        Some(ready) => advanced.min(ready),
-                        None => *elapsed,
-                    };
+                    let next = cap_clock(source, *elapsed, advanced);
                     if next > *elapsed {
                         *elapsed = next;
                     }
@@ -1323,10 +1348,7 @@ impl Ui {
                 // so the label cannot run while the frame stays put.
                 let advanced = *elapsed
                     + crate::video::media_elapsed(now.saturating_duration_since(previous), rate);
-                let next = match source.latest_pts() {
-                    Some(ready) => advanced.min(ready),
-                    None => advanced,
-                };
+                let next = cap_clock(source, *elapsed, advanced);
                 if next > *elapsed {
                     *elapsed = next;
                 }
@@ -1336,8 +1358,19 @@ impl Ui {
                 *clock = Some(now);
                 *audio_at = None;
             }
+            // The live queue is the only picture. Do not walk times that were already dropped,
+            // and do not leave the label ahead of the frame the queue can show.
+            if let Some((oldest, newest)) = source.queued_bounds() {
+                if *elapsed < oldest {
+                    *elapsed = oldest;
+                } else if *elapsed > newest {
+                    *elapsed = newest;
+                }
+            }
             let next = source.picture_at(*elapsed);
-            if next.generation != *shown {
+            // Generation 0 is the empty picture. A seek has flushed the decoder;
+            // keep the frame already on screen until the new one is decoded.
+            if !(next.generation == 0 && *shown != 0) && next.generation != *shown {
                 *shown = next.generation;
                 *picture = next;
                 changed.push(index);

@@ -6,6 +6,11 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[features]
+default = ["sound"]
+# Native builds open the sound bus. The flag is inert on wasm, which has no device here.
+sound = []
+
 [dependencies]
 cappy-core.workspace = true
 cappy-host.workspace = true
@@ -17,6 +22,7 @@ log.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 arboard = "3"
+cappy-sound = { workspace = true }
 
 # `getrandom` is pulled in by winit. The wasm target has no OS entropy source until this feature
 # is on. `wasm-bindgen-futures` drives the async GPU surface open; the browser cannot block.

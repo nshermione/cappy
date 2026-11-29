@@ -23,6 +23,8 @@ pub(super) enum BindingKind {
     Caret(CaretBinding),
     Selection(SelectionBinding),
     Place(PlaceBinding),
+    /// Reads the sound element's volume, playing flag, and repeat flag.
+    Sound,
     Disposed,
 }
 
@@ -129,6 +131,10 @@ impl Ui {
             BindingKind::Caret(compute) => Step::Caret(track(observer, compute)),
             BindingKind::Selection(compute) => Step::Selection(track(observer, compute)),
             BindingKind::Place(compute) => Step::Place(track(observer, compute)),
+            BindingKind::Sound => {
+                self.apply_sound(node, observer);
+                return;
+            }
             BindingKind::Disposed => return,
         };
         match step {
@@ -154,6 +160,32 @@ impl Ui {
             }
             Step::Theme(theme) => self.apply_theme(theme),
             Step::Flow(flow) => self.sync_flow(flow),
+        }
+    }
+
+    fn apply_sound(&mut self, node: NodeId, observer: Observer) {
+        let Some((volume, playing, repeat, voice)) = (|| {
+            let super::NodeContent::Sound {
+                volume,
+                playing,
+                repeat,
+                voice,
+            } = &self.nodes[node.index()].content
+            else {
+                return None;
+            };
+            Some((*volume, *playing, *repeat, voice.clone()))
+        })() else {
+            return;
+        };
+        let (volume, playing, repeat) =
+            track(observer, || (volume.get(), playing.get(), repeat.get()));
+        voice.set_volume(volume);
+        voice.set_repeating(repeat);
+        if playing {
+            voice.resume();
+        } else {
+            voice.pause();
         }
     }
 

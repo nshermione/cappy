@@ -10,6 +10,7 @@ use super::super::counter::CounterTab;
 use super::super::images::ImagesTab;
 use super::super::motion::MotionTab;
 use super::super::paint::PaintTab;
+use super::super::sound::SoundTab;
 use super::super::store::AppStore;
 use super::super::style::Class;
 use super::super::tiles::TilesTab;
@@ -28,6 +29,7 @@ pub(super) enum Tab {
     Images,
     Motion,
     Canvas,
+    Sound,
     #[cfg(feature = "video")]
     Video,
 }
@@ -51,7 +53,8 @@ impl Component for App {
                     TabButton(selected = selected, tab = Tab::Paint, title = "Paint", key = "tab-paint")
                     TabButton(selected = selected, tab = Tab::Images, title = "Images", key = "tab-images")
                     TabButton(selected = selected, tab = Tab::Motion, title = "Motion", key = "tab-motion")
-                    TabButton(selected = selected, tab = Tab::Canvas, title = "Canvas", key = "tab-canvas"),
+                    TabButton(selected = selected, tab = Tab::Canvas, title = "Canvas", key = "tab-canvas")
+                    TabButton(selected = selected, tab = Tab::Sound, title = "Sound", key = "tab-sound"),
                     { video_tab_button(selected) }
                 }
                 show (:selected.get() == Tab::Counter) {
@@ -75,6 +78,7 @@ impl Component for App {
                 show (:selected.get() == Tab::Canvas) {
                     CanvasTab()
                 },
+                { sound_panel(selected) }
                 { video_panel(selected) }
                 if (:app.debug.get()) {
                     DebugPanel()
@@ -83,6 +87,15 @@ impl Component for App {
             }
         }
     }
+}
+
+fn sound_panel(selected: Reactive<Tab>) -> Element {
+    let open = selected;
+    if_else(
+        move || open.get() == Tab::Sound,
+        || element! { SoundTab() },
+        || fragment(Vec::<Element>::new()),
+    )
 }
 
 #[cfg(feature = "video")]

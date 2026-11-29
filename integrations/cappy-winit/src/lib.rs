@@ -61,6 +61,11 @@ pub use renderer::AVAILABLE_RENDERERS;
 
 const DEBUG_DAMAGE_KEY: KeyCode = KeyCode::F12;
 
+fn bind_sound() {
+    #[cfg(all(feature = "sound", not(target_arch = "wasm32")))]
+    cappy_sound::bind();
+}
+
 fn window_attributes(options: &WindowOptions) -> WindowAttributes {
     // Native windows stay hidden until the first presented frame. On the web a hidden canvas
     // reports a zero size, so wgpu cannot create a surface; the page shows it immediately.
@@ -152,6 +157,7 @@ impl Run for Application {
 
 fn run_window(application: &Application, options: WindowOptions, ui: Ui) -> Result<(), RunError> {
     let _ = application;
+    bind_sound();
     let renderer =
         select_renderer(options.renderer, AVAILABLE_RENDERERS).map_err(RunError::SelectRenderer)?;
     let event_loop = EventLoop::<Wake>::with_user_event()

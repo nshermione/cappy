@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use cappy_core::{AudioTrack, VideoQuality};
 
-use crate::file::launch;
+use crate::file::{OpenOptions, launch};
 use crate::segment::{NextSegment, Pipeline, SegmentJob, SegmentSource};
 use crate::session::Session;
 
@@ -121,14 +121,9 @@ impl SegmentSource for DashPlaylist {
             .unwrap_or(segments.len().saturating_sub(1));
     }
 
-    fn observe(&mut self, fetch: Duration, segment: Duration, buffer_full: bool, max_edge: u32) {
+    fn observe(&mut self, fetch: Duration, segment: Duration, headroom: bool, max_edge: u32) {
         if self.pinned() {
             self.apply_pin();
-            return;
-        }
-        let slower = fetch > segment / 2;
-        let faster = fetch < segment / 8 && buffer_full;
-        if !slower && !faster {
             return;
         }
         let eligible: Vec<usize> = self
@@ -141,33 +136,66 @@ impl SegmentSource for DashPlaylist {
         let Some(place) = eligible.iter().position(|index| *index == self.current) else {
             return;
         };
-        if slower {
-            if let Some(next) = eligible.get(place + 1) {
-                self.current = *next;
+        match crate::segment::quality_step(fetch, segment, headroom) {
+            crate::segment::QualityStep::Down => {
+                if let Some(next) = eligible.get(place + 1) {
+                    self.current = *next;
+                }
             }
-        } else if place > 0 {
-            self.current = eligible[place - 1];
+            crate::segment::QualityStep::Up => {
+                if place > 0 {
+                    self.current = eligible[place - 1];
+                }
+            }
+            crate::segment::QualityStep::Hold => {}
         }
     }
 }
 
+fn preview_source(path: &Path) -> Result<Box<dyn crate::packet::PacketSource>, String> {
+    let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+    let parsed = parse_mpd(&text, path)?;
+    let mut playlist = parsed.playlist;
+    let duration = playlist
+        .variants
+        .first()
+        .and_then(|variant| variant.segments.last())
+        .map(|segment| segment.start + segment.duration)
+        .unwrap_or_default();
+    let scratch = Session::new(Vec::new(), None, duration, true);
+    playlist.attach(Arc::clone(&scratch));
+    Ok(Box::new(Pipeline::new(playlist, scratch)))
+}
+
 pub fn open(path: impl AsRef<Path>) -> Result<cappy_core::VideoSource, String> {
-    open_at(path.as_ref(), true, false)
+    open_at(path.as_ref(), true, false, None, false)
 }
 
 pub(crate) fn open_with(
     path: impl AsRef<Path>,
-    audio: bool,
+    options: OpenOptions,
 ) -> Result<cappy_core::VideoSource, String> {
-    open_at(path.as_ref(), true, audio)
+    open_at(
+        path.as_ref(),
+        true,
+        options.audio,
+        options.sound,
+        options.previews,
+    )
 }
 
 #[cfg(test)]
 pub(crate) fn open_paused(path: impl AsRef<Path>) -> Result<cappy_core::VideoSource, String> {
-    open_at(path.as_ref(), false, false)
+    open_at(path.as_ref(), false, false, None, false)
 }
 
-fn open_at(path: &Path, playing: bool, audio: bool) -> Result<cappy_core::VideoSource, String> {
+fn open_at(
+    path: &Path,
+    playing: bool,
+    audio: bool,
+    sound: Option<Arc<cappy_core::SoundBus>>,
+    previews: bool,
+) -> Result<cappy_core::VideoSource, String> {
     let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
     let parsed = parse_mpd(&text, path)?;
     let mut playlist = parsed.playlist;
@@ -188,8 +216,12 @@ fn open_at(path: &Path, playing: bool, audio: bool) -> Result<cappy_core::VideoS
         .map(|segment| segment.start + segment.duration)
         .unwrap_or_default();
     let session = Session::new(tracks, selected, duration, playing);
-    if audio {
-        session.enable_audio();
+    crate::session::arm_audio(&session, audio, false, sound);
+    if previews {
+        session.enable_previews();
+        if let Ok(source) = preview_source(path) {
+            crate::preview::scan(source, Arc::clone(&session));
+        }
     }
     session.set_qualities(
         playlist

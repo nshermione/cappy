@@ -1,13 +1,13 @@
 //! Player state shared by the handle, the adapter, and the decode worker.
 
 use std::collections::VecDeque;
-use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use crate::sound::SpeakerCmd;
-
-use cappy_core::{AudioTrack, TextCue, TextTrack, VideoPicture, VideoQuality, YuvPlanes};
+use cappy_core::{
+    AudioTrack, MIX_CHANNELS, MIX_RATE, SoundBus, SoundVoice, TextCue, TextTrack, VideoPicture,
+    VideoQuality, VoiceHandle, YuvPlanes,
+};
 
 use crate::decode::FrameOut;
 
@@ -15,7 +15,8 @@ pub(crate) struct Session {
     pub control: Mutex<Control>,
     pub wake: Condvar,
     pcm: Mutex<Pcm>,
-    speaker: Mutex<Option<Sender<SpeakerCmd>>>,
+    voice: Mutex<Option<VoiceHandle>>,
+    forward: Mutex<Option<crate::forward::ForwardBuffer>>,
 }
 
 struct Pcm {
@@ -46,6 +47,8 @@ pub(crate) struct Control {
     pub max_fps: f32,
     pub rate: f32,
     wants_audio: bool,
+    /// The source has an audio stream. Without one, the picture queue is the only clock.
+    soundtrack: bool,
     wants_previews: bool,
     qualities: Vec<VideoQuality>,
     pinned_quality: Option<u32>,
@@ -69,9 +72,40 @@ pub(crate) struct Control {
     pub text_tracks: Vec<TextTrack>,
     pub selected_text: Option<u32>,
     pub cues: Vec<(u32, Vec<TextCue>)>,
-    /// Pictures already decoded, so a seek into watched media can show one immediately.
-    archive: Vec<(Duration, YuvPlanes)>,
-    archive_bytes: usize,
+}
+
+/// Turns sound on for an open. A manual session keeps its own pump. A bus plays the rest.
+pub(crate) fn arm_audio(
+    session: &Arc<Session>,
+    audio: bool,
+    manual: bool,
+    sound: Option<Arc<SoundBus>>,
+) {
+    if !audio {
+        return;
+    }
+    session.enable_audio();
+    if manual {
+        session.arm_manual_output(MIX_CHANNELS, MIX_RATE);
+        return;
+    }
+    if let Some(bus) = sound {
+        session.attach_bus(bus);
+    }
+}
+
+impl SoundVoice for Session {
+    fn pull(&self, frames: &mut [f32]) {
+        if self.stopped() || !self.playing() {
+            frames.fill(0.0);
+            return;
+        }
+        self.render_audio(frames);
+    }
+
+    fn finished(&self) -> bool {
+        self.stopped()
+    }
 }
 
 impl Session {
@@ -93,6 +127,7 @@ impl Session {
                 max_fps: 0.0,
                 rate: 1.0,
                 wants_audio: false,
+                soundtrack: false,
                 wants_previews: false,
                 qualities: Vec::new(),
                 pinned_quality: None,
@@ -114,10 +149,10 @@ impl Session {
                 text_tracks: Vec::new(),
                 selected_text: None,
                 cues: Vec::new(),
-                archive: Vec::new(),
-                archive_bytes: 0,
             }),
             wake: Condvar::new(),
+            voice: Mutex::new(None),
+            forward: Mutex::new(None),
             pcm: Mutex::new(Pcm {
                 live: false,
                 muted: false,
@@ -132,7 +167,6 @@ impl Session {
                 credit: 0.0,
                 held: Vec::new(),
             }),
-            speaker: Mutex::new(None),
         })
     }
 
@@ -208,15 +242,34 @@ impl Session {
         }
     }
 
+    /// Decodes to the mix format and registers this session on `bus`.
+    /// A manual output is left for the caller to pump.
+    pub(crate) fn attach_bus(self: &Arc<Self>, bus: Arc<SoundBus>) {
+        if self.manual_output() {
+            return;
+        }
+        if self.voice.lock().expect("video").is_some() {
+            return;
+        }
+        self.prepare_audio(MIX_CHANNELS, MIX_RATE);
+        let session = Arc::clone(self);
+        let voice: Arc<dyn SoundVoice> = session;
+        let handle = bus.add_voice(voice);
+        *self.voice.lock().expect("video") = Some(handle);
+    }
+
+    /// Drops this session's voice. The picture clock is unchanged.
+    pub(crate) fn stop_voice(&self) {
+        if let Some(handle) = self.voice.lock().expect("video").take() {
+            handle.stop();
+        }
+    }
+
     pub(crate) fn prepare_audio(&self, channels: u16, rate: u32) {
         let mut pcm = self.pcm.lock().expect("video");
         pcm.live = channels > 0 && rate > 0;
         pcm.channels = channels;
         pcm.rate = rate;
-    }
-
-    pub(crate) fn store_speaker(&self, commands: Sender<SpeakerCmd>) {
-        *self.speaker.lock().expect("video") = Some(commands);
     }
 
     pub(crate) fn audio_enabled(&self) -> bool {
@@ -239,48 +292,87 @@ impl Session {
         pcm.live && !pcm.muted && pcm.started && pcm.samples.is_empty()
     }
 
-    /// Pace on the picture queue only while the device still has samples.
-    /// An empty buffer must not pin the decoder on the opening frames.
+    /// The adapter reported an audio stream. A silent clip never fills the device buffer.
+    pub(crate) fn note_soundtrack(&self) {
+        self.control.lock().expect("video").soundtrack = true;
+    }
+
+    /// Pace on the picture queue unless the first samples are still buried behind the opening pictures.
+    /// A dry buffer after sound has started must not throw those pictures away: the worker keeps
+    /// pulling and stages video, so the next audio packet is still reached. A silent clip never
+    /// has a soundtrack, so the queue is the only clock.
     pub(crate) fn holds_picture_queue(&self) -> bool {
+        let soundtrack = self.control.lock().expect("video").soundtrack;
+        if !soundtrack {
+            return true;
+        }
         let pcm = self.pcm.lock().expect("video");
-        if !pcm.live {
+        if !pcm.live || pcm.started {
             return true;
         }
         !pcm.samples.is_empty()
     }
 
-    /// Newest picture already decoded. Empty until the first frame is published.
+    /// Newest picture in the live queue. Empty after a seek, until the next decode.
     pub(crate) fn latest_pts(&self) -> Option<Duration> {
+        self.control
+            .lock()
+            .expect("video")
+            .queue
+            .back()
+            .map(|frame| frame.pts)
+    }
+
+    pub(crate) fn queued_bounds(&self) -> Option<(Duration, Duration)> {
         let control = self.control.lock().expect("video");
-        let queued = control.queue.back().map(|frame| frame.pts);
-        let archived = control.archive.last().map(|(pts, _)| *pts);
-        match (queued, archived) {
-            (Some(queued), Some(archived)) => Some(queued.max(archived)),
-            (Some(queued), None) => Some(queued),
-            (None, Some(archived)) => Some(archived),
-            (None, None) => None,
+        let oldest = control.queue.front()?.pts;
+        let newest = control.queue.back()?.pts;
+        Some((oldest, newest))
+    }
+
+    pub(crate) fn attach_forward(&self, buffer: crate::forward::ForwardBuffer) {
+        *self.forward.lock().expect("video") = Some(buffer);
+    }
+
+    pub(crate) fn flush_forward(&self, at: Duration) {
+        if let Some(buffer) = self.forward.lock().expect("video").as_ref() {
+            buffer.flush(at);
         }
+    }
+
+    pub(crate) fn close_forward(&self) {
+        if let Some(buffer) = self.forward.lock().expect("video").as_ref() {
+            buffer.close();
+        }
+    }
+
+    pub(crate) fn buffered(&self) -> Vec<(Duration, Duration)> {
+        self.forward
+            .lock()
+            .expect("video")
+            .as_ref()
+            .map(crate::forward::ForwardBuffer::ranges)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn duration(&self) -> Duration {
+        self.control.lock().expect("video").duration
+    }
+
+    /// Preview fetches wait until play is half a minute ahead, or the clip is already in the store.
+    /// A second full-speed download on a slow link lets the playhead catch the buffer and stutter.
+    pub(crate) fn preview_may_fetch(&self) -> bool {
+        self.encoded_headroom()
+    }
+
+    /// The stored packets can absorb a heavier next segment. Two decoded pictures are not enough:
+    /// that queue fills as soon as the first frames land.
+    pub(crate) fn encoded_headroom(&self) -> bool {
+        preview_has_room(&self.buffered(), self.duration())
     }
 
     pub(crate) fn selected_audio(&self) -> Option<u32> {
         self.control.lock().expect("video").selected
-    }
-
-    pub(crate) fn play_speaker(&self) {
-        if self.muted() {
-            return;
-        }
-        self.send_speaker(SpeakerCmd::Play);
-    }
-
-    pub(crate) fn pause_speaker(&self) {
-        self.send_speaker(SpeakerCmd::Pause);
-    }
-
-    fn send_speaker(&self, command: SpeakerCmd) {
-        if let Some(commands) = self.speaker.lock().expect("video").as_ref() {
-            let _ = commands.send(command);
-        }
     }
 
     pub(crate) fn muted(&self) -> bool {
@@ -302,11 +394,6 @@ impl Session {
 
     pub(crate) fn set_muted(&self, muted: bool) {
         self.pcm.lock().expect("video").muted = muted;
-        if muted {
-            self.pause_speaker();
-        } else if self.playing() {
-            self.play_speaker();
-        }
     }
 
     pub(crate) fn audio_live(&self) -> bool {
@@ -321,6 +408,21 @@ impl Session {
         }
         let cap = pcm.rate as usize * usize::from(pcm.channels) * 2;
         pcm.samples.len() >= cap
+    }
+
+    pub(crate) fn pcm_started(&self) -> bool {
+        self.pcm.lock().expect("video").started
+    }
+
+    /// True when the device has less than `cushion` of samples left.
+    pub(crate) fn pcm_below(&self, cushion: Duration) -> bool {
+        let pcm = self.pcm.lock().expect("video");
+        if !pcm.live || pcm.muted || pcm.rate == 0 || pcm.channels == 0 {
+            return false;
+        }
+        let have = pcm.samples.len() / usize::from(pcm.channels);
+        let need = (u64::from(pcm.rate)).saturating_mul(cushion.as_millis() as u64) / 1000;
+        have < usize::try_from(need).unwrap_or(usize::MAX).max(1)
     }
 
     pub(crate) fn push_pcm(&self, samples: &[f32]) {
@@ -536,7 +638,6 @@ impl Session {
             pts,
             planes: frame.planes,
         };
-        remember(&mut control, pts, &picture.planes);
         if let Some(existing) = control.queue.iter_mut().find(|queued| queued.pts == pts) {
             *existing = picture;
         } else {
@@ -568,6 +669,19 @@ pub(crate) fn quality_label(short_edge: u32) -> String {
     }
 }
 
+fn preview_has_room(ranges: &[(Duration, Duration)], duration: Duration) -> bool {
+    let ahead = ranges
+        .iter()
+        .any(|(start, end)| end.saturating_sub(*start) >= crate::forward::RESUME_AHEAD);
+    if ahead {
+        return true;
+    }
+    duration > Duration::ZERO
+        && ranges
+            .iter()
+            .any(|(_, end)| duration.saturating_sub(*end) <= Duration::from_secs(2))
+}
+
 /// `(long edge, short edge)` from a `WIDTHxHEIGHT` token.
 pub(crate) fn resolution(value: &str) -> (u32, u32) {
     let dims: Vec<u32> = value
@@ -579,118 +693,16 @@ pub(crate) fn resolution(value: &str) -> (u32, u32) {
     (long, short)
 }
 
-const ARCHIVE_FINE: Duration = Duration::from_millis(33);
-const ARCHIVE_COARSE: Duration = Duration::from_millis(400);
-const ARCHIVE_REACH: Duration = Duration::from_millis(220);
 const ACCURATE: Duration = Duration::from_millis(80);
-const ARCHIVE_BYTES: usize = 96 * 1024 * 1024;
 
-fn remember(control: &mut Control, pts: Duration, planes: &YuvPlanes) {
-    let bytes = plane_bytes(planes);
-    if let Some((_, stored)) = control
-        .archive
-        .iter_mut()
-        .find(|(previous, _)| *previous == pts)
-    {
-        control.archive_bytes = control
-            .archive_bytes
-            .saturating_sub(plane_bytes(stored))
-            .saturating_add(bytes);
-        *stored = planes.clone();
-        return;
-    }
-    if control
-        .archive
-        .last()
-        .is_some_and(|(previous, _)| pts.saturating_sub(*previous) < ARCHIVE_FINE)
-    {
-        return;
-    }
-    control.archive.push((pts, planes.clone()));
-    control.archive_bytes = control.archive_bytes.saturating_add(bytes);
-    evict_archive(control);
-}
-
-/// Drops the oldest frame that sits inside a coarse gap, so watched media stays seekable.
-fn evict_archive(control: &mut Control) {
-    while control.archive_bytes > ARCHIVE_BYTES && control.archive.len() > 1 {
-        let redundant = (1..control.archive.len() - 1).find(|&index| {
-            let previous = control.archive[index - 1].0;
-            let next = control.archive[index + 1].0;
-            next.saturating_sub(previous) < ARCHIVE_COARSE
-        });
-        let index = redundant.unwrap_or(0);
-        let (_, removed) = control.archive.remove(index);
-        control.archive_bytes = control.archive_bytes.saturating_sub(plane_bytes(&removed));
-    }
-}
-
-fn closest_archived(control: &Control, at: Duration) -> Option<(Duration, &YuvPlanes)> {
-    let before = control.archive.iter().rev().find(|(pts, _)| *pts <= at);
-    let after = control.archive.iter().find(|(pts, _)| *pts > at);
-    let entry = match (before, after) {
-        (Some(before), Some(after))
-            if at.saturating_sub(before.0) <= after.0.saturating_sub(at) =>
-        {
-            before
-        }
-        (Some(_), Some(after)) => after,
-        (Some(before), None) => before,
-        (None, Some(after)) => after,
-        (None, None) => return None,
-    };
-    Some((entry.0, &entry.1))
-}
-
-/// Media time of the stored picture closest to `at`, when one is close enough to show.
-pub(crate) fn nearest_pts(control: &Control, at: Duration) -> Option<Duration> {
-    let (pts, _) = closest_archived(control, at)?;
-    let distance = if pts <= at {
-        at.saturating_sub(pts)
-    } else {
-        pts.saturating_sub(at)
-    };
-    (distance <= ARCHIVE_REACH).then_some(pts)
-}
-
-/// The next picture the host should wake for. The live queue holds two frames and can sit
-/// on the newest ones, so a queued time alone would skip pictures already stored.
+/// The next picture the host should wake for. Only the live queue counts.
 pub(crate) fn soonest_picture(control: &Control, at: Duration) -> Option<Duration> {
-    let queued = control
+    control
         .queue
         .iter()
         .filter(|frame| frame.pts > at)
         .map(|frame| frame.pts)
-        .min();
-    let stored = control
-        .archive
-        .iter()
-        .filter(|(pts, _)| *pts > at)
-        .map(|(pts, _)| *pts)
-        .min();
-    queued.into_iter().chain(stored).min()
-}
-
-/// A decoded picture close to `at`. Far seeks stay empty until that media is decoded again.
-pub(crate) fn archived(control: &Control, at: Duration) -> Option<VideoPicture> {
-    let (pts, planes) = closest_archived(control, at)?;
-    if nearest_pts(control, at).is_none() {
-        return None;
-    }
-    Some(VideoPicture {
-        generation: archive_generation(pts),
-        pts,
-        planes: planes.clone(),
-    })
-}
-
-fn archive_generation(pts: Duration) -> u64 {
-    let millis = u64::try_from(pts.as_millis()).unwrap_or(u64::MAX);
-    (1 << 63) | millis | 1
-}
-
-fn plane_bytes(planes: &YuvPlanes) -> usize {
-    planes.y.len() + planes.u.len() + planes.v.len()
+        .min()
 }
 
 fn next_id() -> u64 {
@@ -702,6 +714,23 @@ fn next_id() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_waits_until_play_is_ahead_or_the_clip_is_buffered() {
+        assert!(!preview_has_room(&[], Duration::from_secs(600)));
+        assert!(!preview_has_room(
+            &[(Duration::ZERO, Duration::from_secs(10))],
+            Duration::from_secs(600)
+        ));
+        assert!(preview_has_room(
+            &[(Duration::ZERO, Duration::from_secs(30))],
+            Duration::from_secs(600)
+        ));
+        assert!(preview_has_room(
+            &[(Duration::ZERO, Duration::from_secs(6))],
+            Duration::from_secs(6)
+        ));
+    }
 
     #[test]
     fn audio_live_reads_the_pcm_state_without_locking_twice() {
@@ -797,6 +826,75 @@ mod tests {
             &mut last,
         );
         assert!(session.control.lock().expect("video").accurate.is_none());
+    }
+
+    #[test]
+    fn bus_pull_advances_audio_time_by_the_frames_it_consumed() {
+        let session = Session::new(Vec::new(), None, Duration::from_secs(1), true);
+        session.enable_audio();
+        let bus = SoundBus::new();
+        session.attach_bus(Arc::clone(&bus));
+        session.push_pcm(&[0.25; 960]);
+        let mut out = [0.0; 960];
+        bus.render(&mut out);
+        assert!(out.iter().any(|sample| *sample > 0.0));
+        let at = session.audio_time().expect("clock");
+        let expected = Duration::from_secs_f64(480.0 / f64::from(MIX_RATE));
+        assert!(
+            at.abs_diff(expected) <= Duration::from_micros(50),
+            "{at:?} vs {expected:?}"
+        );
+
+        session.control.lock().expect("video").playing = false;
+        let held = session.audio_time();
+        bus.render(&mut out);
+        assert_eq!(session.audio_time(), held);
+        assert!(out.iter().all(|sample| *sample == 0.0));
+    }
+
+    #[test]
+    fn a_silent_clip_paces_on_the_picture_queue_until_a_soundtrack_appears() {
+        let session = Session::new(Vec::new(), None, Duration::from_secs(1), true);
+        session.prepare_audio(2, 48_000);
+        assert!(session.holds_picture_queue());
+        session.note_soundtrack();
+        assert!(!session.holds_picture_queue());
+        session.push_pcm(&[0.0; 8]);
+        assert!(session.holds_picture_queue());
+        let mut heard = [0.0; 8];
+        session.render_audio(&mut heard);
+        assert!(session.holds_picture_queue());
+        assert!(session.pcm_started());
+        assert!(session.pcm_below(Duration::from_millis(400)));
+    }
+
+    #[test]
+    fn publish_keeps_only_the_live_queue() {
+        let session = Session::new(Vec::new(), None, Duration::from_secs(2), true);
+        let mut last = None;
+        for index in 0..10 {
+            session.publish(
+                FrameOut {
+                    pts: Duration::from_millis(index * 16),
+                    key: index == 0,
+                    planes: YuvPlanes::solid(4, 4, 1, 128, 128),
+                },
+                0,
+                &mut last,
+            );
+        }
+        let stored: Vec<Duration> = session
+            .control
+            .lock()
+            .expect("video")
+            .queue
+            .iter()
+            .map(|frame| frame.pts)
+            .collect();
+        assert_eq!(
+            stored,
+            vec![Duration::from_millis(128), Duration::from_millis(144)]
+        );
     }
 }
 

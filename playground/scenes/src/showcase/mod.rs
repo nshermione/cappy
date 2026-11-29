@@ -15,6 +15,8 @@
 //! - [`images`]: the images tab (PNG, JPEG, GIF, WebP, BMP, ICO, and SVG decoded from files);
 //! - [`motion`]: the motion tab;
 //! - [`canvas`]: the canvas tab. Its stage redraws every frame and stops when the tab is hidden.
+//! - [`sound`]: the sound tab. An element loops a tone, and `play_sound` stacks a one-shot on the
+//!   same bus. Leaving the tab disposes both.
 //!
 //! The video tab is compiled with the `video` feature. It plays a local Big Buck Bunny excerpt
 //! or the Mux HLS stream of the same film.
@@ -27,6 +29,7 @@ mod counter;
 mod images;
 mod motion;
 mod paint;
+mod sound;
 mod store;
 mod style;
 mod tiles;

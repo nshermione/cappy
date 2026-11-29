@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use cappy_core::{AudioTrack, VideoQuality};
 
-use crate::file::launch;
+use crate::file::{OpenOptions, launch};
 use crate::locator::{read_text, resolve};
 use crate::segment::{NextSegment, Pipeline, SegmentJob, SegmentSource};
 use crate::session::Session;
@@ -256,14 +256,9 @@ impl SegmentSource for HlsPlaylist {
             .unwrap_or(segments.len().saturating_sub(1));
     }
 
-    fn observe(&mut self, fetch: Duration, segment: Duration, buffer_full: bool, max_edge: u32) {
+    fn observe(&mut self, fetch: Duration, segment: Duration, headroom: bool, max_edge: u32) {
         if self.pinned() {
             self.apply_pin();
-            return;
-        }
-        let slower = fetch > segment / 2;
-        let faster = fetch < segment / 8 && buffer_full;
-        if !slower && !faster {
             return;
         }
         let eligible: Vec<usize> = self
@@ -276,47 +271,25 @@ impl SegmentSource for HlsPlaylist {
         let Some(place) = eligible.iter().position(|index| *index == self.current) else {
             return;
         };
-        if slower {
-            if let Some(next) = eligible.get(place + 1) {
-                self.current = *next;
+        match crate::segment::quality_step(fetch, segment, headroom) {
+            crate::segment::QualityStep::Down => {
+                if let Some(next) = eligible.get(place + 1) {
+                    self.current = *next;
+                }
             }
-        } else if place > 0 {
-            self.current = eligible[place - 1];
+            crate::segment::QualityStep::Up => {
+                if place > 0 {
+                    self.current = eligible[place - 1];
+                }
+            }
+            crate::segment::QualityStep::Hold => {}
         }
     }
 }
 
-pub fn open(path: impl AsRef<Path>) -> Result<cappy_core::VideoSource, String> {
-    open_at(path.as_ref(), true, false, false).map(|(source, _)| source)
-}
-
-pub(crate) fn open_with(
-    path: impl AsRef<Path>,
-    audio: bool,
-) -> Result<cappy_core::VideoSource, String> {
-    open_at(path.as_ref(), true, audio, false).map(|(source, _)| source)
-}
-
-#[cfg(test)]
-pub(crate) fn open_paused(path: impl AsRef<Path>) -> Result<cappy_core::VideoSource, String> {
-    open_at(path.as_ref(), false, false, false).map(|(source, _)| source)
-}
-
-/// Playing playlist whose samples the caller pulls. No output device is started.
-#[cfg(test)]
-pub(crate) fn open_manual(path: &Path) -> Result<(cappy_core::VideoSource, Arc<Session>), String> {
-    open_at(path, true, true, true)
-}
-
-fn open_at(
-    path: &Path,
-    playing: bool,
-    audio: bool,
-    manual: bool,
-) -> Result<(cappy_core::VideoSource, Arc<Session>), String> {
-    let text = read_text(path)?;
-    let (mut playlist, renditions) = if text.contains("#EXT-X-STREAM-INF") {
-        let master = parse_master(&text, path)?;
+fn load_playlist(path: &Path, text: &str) -> Result<(HlsPlaylist, Vec<AudioRendition>), String> {
+    if text.contains("#EXT-X-STREAM-INF") {
+        let master = parse_master(text, path)?;
         let mut variants = Vec::new();
         for variant in &master.variants {
             let loaded = HlsPlaylist::media(&variant.path)?;
@@ -333,13 +306,63 @@ fn open_at(
                 end_list: media.end_list,
             });
         }
-        (
+        Ok((
             HlsPlaylist::with_variants(path, variants, master.delay)?,
             master.audio,
-        )
+        ))
     } else {
-        (HlsPlaylist::media(path)?, Vec::new())
-    };
+        Ok((HlsPlaylist::media(path)?, Vec::new()))
+    }
+}
+
+fn preview_source(path: &Path) -> Result<Box<dyn crate::packet::PacketSource>, String> {
+    let text = read_text(path)?;
+    let (mut playlist, _) = load_playlist(path, &text)?;
+    let scratch = Session::new(Vec::new(), None, playlist.edge, true);
+    playlist.attach(Arc::clone(&scratch));
+    Ok(Box::new(Pipeline::new(playlist, scratch)))
+}
+
+pub fn open(path: impl AsRef<Path>) -> Result<cappy_core::VideoSource, String> {
+    open_at(path.as_ref(), true, false, false, None, false).map(|(source, _)| source)
+}
+
+pub(crate) fn open_with(
+    path: impl AsRef<Path>,
+    options: OpenOptions,
+) -> Result<cappy_core::VideoSource, String> {
+    open_at(
+        path.as_ref(),
+        true,
+        options.audio,
+        false,
+        options.sound,
+        options.previews,
+    )
+    .map(|(source, _)| source)
+}
+
+#[cfg(test)]
+pub(crate) fn open_paused(path: impl AsRef<Path>) -> Result<cappy_core::VideoSource, String> {
+    open_at(path.as_ref(), false, false, false, None, false).map(|(source, _)| source)
+}
+
+/// Playing playlist whose samples the caller pulls. No output device is started.
+#[cfg(test)]
+pub(crate) fn open_manual(path: &Path) -> Result<(cappy_core::VideoSource, Arc<Session>), String> {
+    open_at(path, true, true, true, None, false)
+}
+
+fn open_at(
+    path: &Path,
+    playing: bool,
+    audio: bool,
+    manual: bool,
+    sound: Option<Arc<cappy_core::SoundBus>>,
+    previews: bool,
+) -> Result<(cappy_core::VideoSource, Arc<Session>), String> {
+    let text = read_text(path)?;
+    let (mut playlist, renditions) = load_playlist(path, &text)?;
     if playlist
         .variants
         .first()
@@ -351,11 +374,12 @@ fn open_at(
     let tracks = audio_tracks(&renditions);
     let selected = tracks.first().map(|track| track.id);
     let session = Session::new(tracks, selected, playlist.edge, playing);
-    if audio {
-        session.enable_audio();
-    }
-    if manual {
-        session.arm_manual_output(2, 48_000);
+    crate::session::arm_audio(&session, audio, manual, sound);
+    if previews {
+        session.enable_previews();
+        if let Ok(source) = preview_source(path) {
+            crate::preview::scan(source, Arc::clone(&session));
+        }
     }
     session.set_qualities(
         playlist

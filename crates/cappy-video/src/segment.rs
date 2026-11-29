@@ -51,23 +51,41 @@ pub(crate) trait SegmentSource: Send {
         None
     }
 
-    /// A finished fetch. Playlists may switch variant. The default keeps the current one.
-    fn observe(
-        &mut self,
-        _fetch: Duration,
-        _segment: Duration,
-        _buffer_full: bool,
-        _max_edge: u32,
-    ) {
+    /// A finished fetch. `headroom` is the encoded window, not the two decoded pictures.
+    /// Playlists may switch variant. The default keeps the current one.
+    fn observe(&mut self, _fetch: Duration, _segment: Duration, _headroom: bool, _max_edge: u32) {}
+}
+
+/// Which way the next segment should move. A prefetched segment must not count as a fast
+/// network: `fetch` is the download itself. Stepping up also waits until play already has
+/// half a minute stored, so one quick segment cannot climb the ladder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum QualityStep {
+    Up,
+    Down,
+    Hold,
+}
+
+pub(crate) fn quality_step(fetch: Duration, segment: Duration, headroom: bool) -> QualityStep {
+    if segment.is_zero() {
+        return QualityStep::Hold;
+    }
+    if fetch > segment / 2 {
+        QualityStep::Down
+    } else if headroom && fetch < segment / 8 {
+        QualityStep::Up
+    } else {
+        QualityStep::Hold
     }
 }
 
-const SEGMENT_CACHE_BYTES: usize = 96 * 1024 * 1024;
+const SEGMENT_WINDOW: Duration = Duration::from_secs(60);
 
 struct KeptSegment {
     config: crate::packet::StreamConfig,
     packets: Vec<EncodedPacket>,
-    bytes: usize,
+    start: Duration,
+    end: Duration,
 }
 
 pub(crate) struct Pipeline<S> {
@@ -78,7 +96,7 @@ pub(crate) struct Pipeline<S> {
     audio: Option<AudioFacts>,
     kept: HashMap<PathBuf, KeptSegment>,
     kept_order: VecDeque<PathBuf>,
-    kept_bytes: usize,
+    reset: bool,
 }
 
 impl<S> Pipeline<S> {
@@ -91,7 +109,7 @@ impl<S> Pipeline<S> {
             audio: None,
             kept: HashMap::new(),
             kept_order: VecDeque::new(),
-            kept_bytes: 0,
+            reset: false,
         }
     }
 
@@ -106,29 +124,41 @@ impl<S> Pipeline<S> {
         path: &Path,
         config: &crate::packet::StreamConfig,
         packets: &[EncodedPacket],
+        start: Duration,
+        end: Duration,
     ) {
         if self.kept.contains_key(path) {
             return;
         }
-        let bytes = packets.iter().map(|packet| packet.data.len()).sum();
-        self.kept_bytes = self.kept_bytes.saturating_add(bytes);
         self.kept_order.push_back(path.to_path_buf());
         self.kept.insert(
             path.to_path_buf(),
             KeptSegment {
                 config: config.clone(),
                 packets: packets.to_vec(),
-                bytes,
+                start,
+                end,
             },
         );
-        while self.kept_bytes > SEGMENT_CACHE_BYTES && self.kept_order.len() > 1 {
-            let Some(old) = self.kept_order.pop_front() else {
-                break;
-            };
-            if let Some(removed) = self.kept.remove(&old) {
-                self.kept_bytes = self.kept_bytes.saturating_sub(removed.bytes);
-            }
-        }
+        self.evict_window();
+    }
+
+    /// Drops segments that sit more than a minute behind the newest one stored.
+    fn evict_window(&mut self) {
+        let Some(newest) = self.kept.values().map(|segment| segment.start).max() else {
+            return;
+        };
+        let horizon = newest.saturating_sub(SEGMENT_WINDOW);
+        self.kept.retain(|_, segment| segment.end > horizon);
+        self.kept_order.retain(|path| self.kept.contains_key(path));
+    }
+
+    /// After a seek, keep only segments that overlap the new forward window.
+    fn retain_near(&mut self, at: Duration) {
+        let end = at.saturating_add(SEGMENT_WINDOW);
+        self.kept
+            .retain(|_, segment| segment.start < end && segment.end > at);
+        self.kept_order.retain(|path| self.kept.contains_key(path));
     }
 
     fn prefetch_upcoming(&self)
@@ -142,9 +172,21 @@ impl<S> Pipeline<S> {
 }
 
 impl<S: SegmentSource> PacketSource for Pipeline<S> {
+    fn seek_to(&mut self, at: Duration) {
+        self.packets.clear();
+        self.retain_near(at);
+        self.source.seek(at);
+        self.reset = true;
+    }
+
     fn pull(&mut self) -> Pull {
+        if self.reset {
+            self.reset = false;
+            return Pull::Reset;
+        }
         if let Some(at) = self.session.take_seek() {
             self.packets.clear();
+            self.retain_near(at);
             self.source.seek(at);
             return Pull::Reset;
         }
@@ -161,13 +203,18 @@ impl<S: SegmentSource> PacketSource for Pipeline<S> {
                     self.packets.extend(packets);
                     return self.pull();
                 }
-                let started = std::time::Instant::now();
                 if !job.delay.is_zero() {
                     std::thread::sleep(job.delay);
                 }
                 match load_job(&job, self.session.wants_audio()) {
-                    Ok(demuxed) => {
-                        self.remember(&job.path, &demuxed.config, &demuxed.packets);
+                    Ok((demuxed, fetch_time)) => {
+                        self.remember(
+                            &job.path,
+                            &demuxed.config,
+                            &demuxed.packets,
+                            job.start,
+                            job.start.saturating_add(job.duration),
+                        );
                         if self.config.is_none() {
                             self.config = Some(demuxed.config);
                         }
@@ -175,9 +222,9 @@ impl<S: SegmentSource> PacketSource for Pipeline<S> {
                             self.audio = demuxed.audio;
                         }
                         self.source.observe(
-                            started.elapsed(),
+                            fetch_time.saturating_add(job.delay),
                             job.duration,
-                            self.session.queue_full(),
+                            self.session.encoded_headroom(),
                             self.session.max_edge(),
                         );
                         self.prefetch_upcoming();
@@ -206,18 +253,25 @@ impl<S: SegmentSource> PacketSource for Pipeline<S> {
     }
 }
 
-fn load_job(job: &SegmentJob, keep_audio: bool) -> Result<crate::file::Demuxed, String> {
+fn load_job(
+    job: &SegmentJob,
+    keep_audio: bool,
+) -> Result<(crate::file::Demuxed, Duration), String> {
     open_container(job, keep_audio)
 }
 
-fn open_container(job: &SegmentJob, keep_audio: bool) -> Result<crate::file::Demuxed, String> {
+fn open_container(
+    job: &SegmentJob,
+    keep_audio: bool,
+) -> Result<(crate::file::Demuxed, Duration), String> {
     let remote = crate::locator::is_remote(&job.path.to_string_lossy());
-    let bytes = fetch(&job.path)?;
+    let (bytes, fetch_time) = fetch(&job.path)?;
     let clear = decrypt(&bytes, job.key.as_ref())?;
     let temporary = if remote || job.key.is_some() || job.init.is_some() {
         let mut body = Vec::new();
         if let Some(init) = &job.init {
-            body.extend(fetch(init)?);
+            let (init_bytes, _) = fetch(init)?;
+            body.extend(init_bytes);
         }
         body.extend(clear);
         let name = job
@@ -245,7 +299,7 @@ fn open_container(job: &SegmentJob, keep_audio: bool) -> Result<crate::file::Dem
         demuxed.config.time_base_num,
         demuxed.config.time_base_den,
     );
-    Ok(demuxed)
+    Ok((demuxed, fetch_time))
 }
 
 fn rebase(packets: &mut [EncodedPacket], start: Duration, num: i32, den: i32) {
@@ -272,10 +326,10 @@ fn ticks(at: Duration, num: i32, den: i32) -> i64 {
     (at.as_secs_f64() * f64::from(den) / f64::from(num)) as i64
 }
 
-fn fetch(path: &Path) -> Result<Vec<u8>, String> {
+fn fetch(path: &Path) -> Result<(Vec<u8>, Duration), String> {
     #[cfg(test)]
     fetch_gate::wait(path);
-    crate::locator::read_bytes(path)
+    crate::locator::read_timed(path)
 }
 
 /// Blocks [`fetch`] for one path so a test can seek while that segment has no bytes.
@@ -363,6 +417,25 @@ fn decrypt(bytes: &[u8], key: Option<&SegmentKey>) -> Result<Vec<u8>, String> {
         Some(key) if key.method == "NONE" => Ok(bytes.to_vec()),
         Some(key) if key.method == "AES-128" => decrypt_aes128(bytes, key),
         Some(key) => Err(format!("unsupported segment encryption {}", key.method)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{QualityStep, quality_step};
+
+    #[test]
+    fn a_prefetched_segment_does_not_climb_until_the_window_is_ahead() {
+        let segment = Duration::from_secs(10);
+        let quick = Duration::from_millis(100);
+        assert_eq!(quality_step(quick, segment, false), QualityStep::Hold);
+        assert_eq!(quality_step(quick, segment, true), QualityStep::Up);
+        assert_eq!(
+            quality_step(Duration::from_secs(6), segment, true),
+            QualityStep::Down
+        );
     }
 }
 

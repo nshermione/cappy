@@ -21,6 +21,7 @@ mod metrics;
 mod paint;
 mod prop;
 mod reactive;
+mod sound;
 mod surface;
 mod theme_handle;
 pub mod time;
@@ -42,11 +43,11 @@ pub use damage::{Damage, DamageTracker, coalesce_regions};
 pub use debug::DebugStats;
 pub use element::{
     Component, Element, FocusScope, IntoCaret, IntoElement, IntoInputValue, IntoSelection, Slot,
-    canvas, div, for_each, fragment, if_else, image, input, list_window, show, slot, text,
+    canvas, div, for_each, fragment, if_else, image, input, list_window, show, slot, sound, text,
     text_dyn, video,
 };
 #[doc(hidden)]
-pub use element::{DivBuilder, ImageBuilder, InputBuilder, TextBuilder};
+pub use element::{DivBuilder, ImageBuilder, InputBuilder, IntoGain, TextBuilder};
 pub use event::{
     ButtonState, ClickEvent, ImeEvent, InputEvent, Key, KeyEvent, Modifiers, PointerButton,
     PointerEvent, PointerPhase,
@@ -61,6 +62,9 @@ pub use paint::{
 };
 pub use prop::{ByHandle, ByValue, PropInput};
 pub use reactive::{IntoReactive, Reactive, RetirePlaceholder, Signal};
+pub use sound::{
+    MIX_CHANNELS, MIX_RATE, SoundBus, SoundClip, SoundOutput, SoundVoice, VoiceHandle, play_sound,
+};
 pub use surface::{SurfaceCommand, SurfaceId, SurfaceOptions};
 pub use theme_handle::{ThemeCatalog, ThemeHandle, Themes};
 pub use ui::{Anim, AnimHandle, Ease, Motion, MotionCtx, Repeat};

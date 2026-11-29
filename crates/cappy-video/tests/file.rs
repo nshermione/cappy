@@ -15,14 +15,14 @@ fn two_frames_reuse_the_pool_and_both_audio_tracks_are_listed() {
     assert_eq!(first.planes.width, 64);
     assert_eq!(first.planes.height, 64);
 
-    source.picture_at(Duration::from_millis(80));
+    source.picture_at(Duration::from_millis(450));
     wait_until(&source, 3);
     assert_eq!(
         source.pool_grows(),
         grows,
         "the next picture reused the pool"
     );
-    let later = source.picture_at(Duration::from_millis(80));
+    let later = source.picture_at(Duration::from_millis(450));
     assert_ne!(
         first.planes.y.as_ref(),
         later.planes.y.as_ref(),

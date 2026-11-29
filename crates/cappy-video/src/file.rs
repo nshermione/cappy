@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, Once};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use cappy_core::{AudioTrack, VideoMedia, VideoPicture, VideoSource};
+use cappy_core::{AudioTrack, SoundBus, VideoMedia, VideoPicture, VideoSource};
 use ffmpeg_next as ffmpeg;
 
 use crate::decode::FfmpegDecoder;
@@ -24,9 +24,13 @@ pub struct FileMedia {
 
 impl Drop for FileMedia {
     fn drop(&mut self) {
+        // Release the control lock before stopping the voice. The mixer calls pull while it
+        // holds the bus, and pull locks this control block.
         if let Ok(mut control) = self.session.control.lock() {
             control.stop = true;
         }
+        self.session.close_forward();
+        self.session.stop_voice();
         self.session.notify();
         // The worker may be inside a segment download. Joining here would freeze the UI until
         // that read returns. A side thread reaps it after the current fetch notices `stop`.
@@ -38,12 +42,14 @@ impl Drop for FileMedia {
     }
 }
 
-/// What [`open_with`](open_with) turns on. Both flags default off, so a picture-only open
-/// does not scan keyframes or open a device.
-#[derive(Clone, Copy, Debug, Default)]
+/// What [`open_with`](open_with) turns on. The flags default off, so a picture-only open
+/// does not scan keyframes or decode audio.
+#[derive(Clone, Debug, Default)]
 pub struct OpenOptions {
     pub audio: bool,
     pub previews: bool,
+    /// Bus that plays the soundtrack. `None` leaves the picture on the wall clock.
+    pub sound: Option<Arc<SoundBus>>,
 }
 
 /// Opens a locator and starts the decode worker playing.
@@ -54,12 +60,13 @@ pub fn open(path: impl AsRef<Path>) -> Result<VideoSource, String> {
     open_with(path, OpenOptions::default())
 }
 
-/// Same locator rules as [`open`](open). `audio` opens a device when the file has AAC or MP3.
+/// Same locator rules as [`open`](open). `audio` decodes the soundtrack onto `sound` when that
+/// bus is set. Without a bus the picture still opens and the soundtrack stays silent.
 /// `previews` reads keyframes once so [`VideoSource::preview_at`](cappy_core::VideoSource::preview_at) can answer.
 pub fn open_with(path: impl AsRef<Path>, options: OpenOptions) -> Result<VideoSource, String> {
     match locator_kind(path.as_ref()) {
-        LocatorKind::Hls => crate::hls::open_with(path, options.audio),
-        LocatorKind::Dash => crate::dash::open_with(path, options.audio),
+        LocatorKind::Hls => crate::hls::open_with(path, options),
+        LocatorKind::Dash => crate::dash::open_with(path, options),
         LocatorKind::File => open_player(path.as_ref(), true, options),
     }
 }
@@ -121,21 +128,21 @@ fn open_session(
     let config = source.config.clone();
     FfmpegDecoder::open(&config)?;
     let session = Session::new(probed.tracks, probed.selected, probed.duration, playing);
-    if options.audio {
-        session.enable_audio();
-    }
-    if manual_audio {
-        session.arm_manual_output(2, 48_000);
-    }
+    session::arm_audio(&session, options.audio, manual_audio, options.sound.clone());
     if options.previews {
         session.enable_previews();
     }
     let text = crate::vtt::from_container(path);
     session.set_text(text.tracks, text.cues);
     source.attach(Arc::clone(&session));
-    let worker_session = Arc::clone(&session);
-    let thread =
-        std::thread::spawn(move || worker::run(Box::new(source), Some(config), worker_session));
+    if options.previews {
+        let path = path.to_path_buf();
+        let preview_session = Arc::clone(&session);
+        if let Ok(preview) = open_parts(&path) {
+            crate::preview::scan(Box::new(preview), preview_session);
+        }
+    }
+    let thread = spawn_worker(Box::new(source), Some(config), Arc::clone(&session));
     Ok((
         VideoSource::from_media(Arc::new(FileMedia {
             session: Arc::clone(&session),
@@ -154,6 +161,7 @@ pub(crate) fn open_manual(path: &Path) -> Result<(VideoSource, Arc<Session>), St
         OpenOptions {
             audio: true,
             previews: false,
+            sound: None,
         },
         true,
     )
@@ -202,7 +210,7 @@ pub(crate) fn load_packets(path: &Path) -> Result<(StreamConfig, Vec<EncodedPack
     demux_path(path)
 }
 
-fn ensure_ffmpeg() -> Result<(), String> {
+pub(crate) fn ensure_ffmpeg() -> Result<(), String> {
     let mut error = None;
     FFMPEG.call_once(|| {
         if let Err(failure) = ffmpeg::init() {
@@ -270,6 +278,8 @@ struct FileSource {
     audio: Option<AudioFacts>,
     keep_audio: bool,
     session: Option<Arc<Session>>,
+    /// `seek_to` already moved the demuxer. The next pull only tells the decoder to flush.
+    armed_reset: bool,
 }
 
 fn open_parts(path: &Path) -> Result<FileSource, String> {
@@ -298,6 +308,7 @@ fn open_parts(path: &Path) -> Result<FileSource, String> {
         audio,
         keep_audio: false,
         session: None,
+        armed_reset: false,
     })
 }
 
@@ -357,14 +368,27 @@ impl PacketSource for FileSource {
         let _ = self.input.seek(0, ..0);
     }
 
+    fn seek_to(&mut self, at: Duration) {
+        seek_input(&mut self.input, at);
+        self.armed_reset = true;
+    }
+
+    fn config(&self) -> Option<StreamConfig> {
+        Some(self.config.clone())
+    }
+
     fn pull(&mut self) -> Pull {
+        let armed = self.armed_reset;
+        self.armed_reset = false;
         if let Some(at) = self
             .session
             .as_ref()
             .and_then(|session| session.take_seek())
         {
-            let micros = at.as_micros().min(i64::MAX as u128) as i64;
-            let _ = self.input.seek(micros, ..micros);
+            seek_input(&mut self.input, at);
+            return Pull::Reset;
+        }
+        if armed {
             return Pull::Reset;
         }
         let keep_audio = self.keep_audio
@@ -400,6 +424,11 @@ impl PacketSource for FileSource {
     }
 }
 
+fn seek_input(input: &mut ffmpeg::format::context::Input, at: Duration) {
+    let micros = at.as_micros().min(i64::MAX as u128) as i64;
+    let _ = input.seek(micros, ..micros);
+}
+
 impl VideoMedia for FileMedia {
     fn id(&self) -> u64 {
         self.session.control.lock().expect("video").id
@@ -410,13 +439,11 @@ impl VideoMedia for FileMedia {
         control.playing = true;
         control.finished = false;
         drop(control);
-        self.session.play_speaker();
         self.session.notify();
     }
 
     fn pause(&self) {
         self.session.control.lock().expect("video").playing = false;
-        self.session.pause_speaker();
         self.session.notify();
     }
 
@@ -462,20 +489,12 @@ impl VideoMedia for FileMedia {
             }
             queued
         };
-        let archived = session::archived(&control, at);
-        let chosen = match (queued, archived) {
-            (Some(queued), Some(archived)) if queued.pts >= archived.pts => Some(queued),
-            (Some(_), Some(archived)) => Some(archived),
-            (Some(queued), None) => Some(queued),
-            (None, Some(archived)) => Some(archived),
-            (None, None) => None,
-        };
-        control.shown_pts = chosen.as_ref().map(|picture| picture.pts);
+        control.shown_pts = queued.as_ref().map(|picture| picture.pts);
         drop(control);
         if !pinned {
             self.session.notify();
         }
-        chosen.unwrap_or_else(session::black_picture)
+        queued.unwrap_or_else(session::black_picture)
     }
 
     fn next_pts(&self, at: Duration) -> Option<Duration> {
@@ -490,18 +509,21 @@ impl VideoMedia for FileMedia {
     }
 
     fn seek(&self, at: Duration) {
-        let mut control = self.session.control.lock().expect("video");
-        control.hold = None;
-        // A stored frame can play immediately. Waiting for a new decode pins the clock at 0:00.
-        let cached = session::nearest_pts(&control, at).is_some();
-        control.accurate = (!cached).then_some(at);
-        control.seek = Some(at);
-        control.anchor_epoch = control.anchor_epoch.wrapping_add(1);
-        control.anchor_at = at;
-        control.queue.clear();
-        control.finished = false;
-        control.presented = at;
-        drop(control);
+        // The file is read again from here. Decoded pictures from the previous
+        // position would step the picture in jumps, so the queue is cleared and
+        // the decoder flushes before the next frame is shown.
+        {
+            let mut control = self.session.control.lock().expect("video");
+            control.hold = None;
+            control.accurate = Some(at);
+            control.seek = Some(at);
+            control.anchor_epoch = control.anchor_epoch.wrapping_add(1);
+            control.anchor_at = at;
+            control.queue.clear();
+            control.finished = false;
+            control.presented = at;
+        }
+        self.session.flush_forward(at);
         self.session.clear_pcm(at);
         self.session.notify();
     }
@@ -511,12 +533,15 @@ impl VideoMedia for FileMedia {
         control.hold = Some(at);
         control.anchor_at = at;
         control.presented = at;
-        // Same stored frame: the playhead moves and the picture stays, so the scrub does not reupload.
-        if let Some(next) = session::nearest_pts(&control, at)
-            && control.shown_pts != Some(next)
-        {
-            control.anchor_epoch = control.anchor_epoch.wrapping_add(1);
-        }
+        control.anchor_epoch = control.anchor_epoch.wrapping_add(1);
+    }
+
+    fn buffered(&self) -> Vec<(Duration, Duration)> {
+        self.session.buffered()
+    }
+
+    fn queued_bounds(&self) -> Option<(Duration, Duration)> {
+        self.session.queued_bounds()
     }
 
     fn pixel_size(&self) -> Option<(u32, u32)> {
@@ -589,7 +614,14 @@ impl VideoMedia for FileMedia {
     }
 
     fn select_quality(&self, edge: Option<u32>) {
+        let before = self.session.pinned_quality();
         self.session.pin_quality(edge);
+        if self.session.pinned_quality() == before {
+            return;
+        }
+        // The reader may already be holding the previous rung. Read that time again.
+        let at = self.presented();
+        self.seek(at);
     }
 
     fn presented(&self) -> Duration {
@@ -659,16 +691,25 @@ impl VideoMedia for FileMedia {
 /// Starts the worker before a segment has been fetched. The worker opens the decoder from the
 /// first demuxed segment, so the caller does not download that segment twice.
 pub(crate) fn launch(
-    source: Box<dyn crate::packet::PacketSource>,
+    source: Box<dyn PacketSource>,
     session: Arc<Session>,
 ) -> Result<VideoSource, String> {
     ensure_ffmpeg()?;
-    let worker_session = Arc::clone(&session);
-    let thread = std::thread::spawn(move || worker::run(source, None, worker_session));
+    let thread = spawn_worker(source, None, Arc::clone(&session));
     Ok(VideoSource::from_media(Arc::new(FileMedia {
         session,
         thread: Mutex::new(Some(thread)),
     })))
+}
+
+fn spawn_worker(
+    source: Box<dyn PacketSource>,
+    config: Option<StreamConfig>,
+    session: Arc<Session>,
+) -> JoinHandle<()> {
+    let buffer = crate::forward::ForwardBuffer::spawn(source, Arc::clone(&session));
+    session.attach_forward(buffer.clone());
+    std::thread::spawn(move || worker::run(Box::new(buffer), config, session))
 }
 
 /// Packets in the caller's order, with a manual device. Used to put video ahead of its audio.

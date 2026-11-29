@@ -11,6 +11,8 @@ use crate::bitmap::{ImageClip, ObjectFit};
 use crate::canvas::CanvasNode;
 use crate::image_decode::ImagePaint;
 use crate::image_load::ImageLoad;
+use crate::reactive::Reactive;
+use crate::sound::VoiceHandle;
 use crate::time::Instant;
 use crate::video::{VideoPicture, VideoSource};
 
@@ -113,6 +115,13 @@ pub(crate) enum NodeContent {
         anchor: u64,
         /// Last audio clock sample. `None` until the next sample, including after a seek.
         audio_at: Option<Duration>,
+    },
+    /// No box. The voice stops when the node is disposed.
+    Sound {
+        voice: VoiceHandle,
+        volume: Reactive<f32>,
+        playing: Reactive<bool>,
+        repeat: Reactive<bool>,
     },
 }
 
@@ -223,7 +232,8 @@ impl Node {
             | NodeContent::Image { .. }
             | NodeContent::Input(_)
             | NodeContent::Canvas(_)
-            | NodeContent::Video { .. } => None,
+            | NodeContent::Video { .. }
+            | NodeContent::Sound { .. } => None,
         }
     }
 

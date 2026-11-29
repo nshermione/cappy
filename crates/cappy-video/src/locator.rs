@@ -1,9 +1,10 @@
 //! Local paths and `http`/`https` locators. Playlists store either one in a path buffer.
 
+use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub(crate) fn is_remote(locator: &str) -> bool {
     let lower = locator.as_bytes();
@@ -17,11 +18,20 @@ pub(crate) fn read_text(locator: &Path) -> Result<String, String> {
 }
 
 pub(crate) fn read_bytes(locator: &Path) -> Result<Vec<u8>, String> {
+    read_timed(locator).map(|(bytes, _)| bytes)
+}
+
+/// Bytes plus the time the download itself took. A prefetch that already finished still
+/// reports that download, so a cache hit is not mistaken for a fast network.
+pub(crate) fn read_timed(locator: &Path) -> Result<(Vec<u8>, Duration), String> {
     let text = locator.to_string_lossy();
     if is_remote(&text) {
-        return begin_fetch(text.as_ref()).wait();
+        let flight = begin_fetch(text.as_ref());
+        return flight.wait_timed();
     }
-    std::fs::read(locator).map_err(|error| error.to_string())
+    let started = Instant::now();
+    let bytes = std::fs::read(locator).map_err(|error| error.to_string())?;
+    Ok((bytes, started.elapsed()))
 }
 
 /// Starts the download if it is not already running. Playback can keep decoding
@@ -35,8 +45,8 @@ pub(crate) fn prefetch(locator: &Path) {
 
 enum FetchState {
     Pending,
-    Ready(Result<Vec<u8>, String>),
-    Spent,
+    /// Kept for every waiter. The duration is how long the download took, not how long this waiter blocked.
+    Ready(Result<Arc<[u8]>, String>, Duration),
 }
 
 struct Flight {
@@ -44,23 +54,27 @@ struct Flight {
     done: Condvar,
 }
 
-struct PendingFetch {
-    locator: String,
-    flight: Arc<Flight>,
+struct Cache {
+    flights: HashMap<String, Arc<Flight>>,
+    order: VecDeque<String>,
 }
 
-fn flights() -> &'static Mutex<Option<PendingFetch>> {
-    static FLIGHTS: OnceLock<Mutex<Option<PendingFetch>>> = OnceLock::new();
-    FLIGHTS.get_or_init(|| Mutex::new(None))
+fn cache() -> &'static Mutex<Cache> {
+    static FLIGHTS: OnceLock<Mutex<Cache>> = OnceLock::new();
+    FLIGHTS.get_or_init(|| {
+        Mutex::new(Cache {
+            flights: HashMap::new(),
+            order: VecDeque::new(),
+        })
+    })
 }
 
 fn begin_fetch(locator: &str) -> Arc<Flight> {
-    let mut slot = flights().lock().expect("segment");
-    if let Some(pending) = slot.as_ref()
-        && pending.locator == locator
-        && !pending.flight.is_spent()
+    let mut cache = cache().lock().expect("segment");
+    if let Some(pending) = cache.flights.get(locator)
+        && pending.reusable()
     {
-        return Arc::clone(&pending.flight);
+        return Arc::clone(pending);
     }
     let flight = Arc::new(Flight {
         state: Mutex::new(FetchState::Pending),
@@ -68,40 +82,77 @@ fn begin_fetch(locator: &str) -> Arc<Flight> {
     });
     let writer = Arc::clone(&flight);
     let owned = locator.to_owned();
-    std::thread::spawn(move || writer.finish(fetch_remote(&owned)));
-    *slot = Some(PendingFetch {
-        locator: locator.to_owned(),
-        flight: Arc::clone(&flight),
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        let result = fetch_remote(&owned);
+        writer.finish(result, started.elapsed());
     });
+    if cache
+        .flights
+        .insert(locator.to_owned(), Arc::clone(&flight))
+        .is_none()
+    {
+        cache.order.push_back(locator.to_owned());
+    }
+    trim_ready(&mut cache);
     flight
 }
 
+/// Finished segments are remembered so play and preview share one download.
+/// A download still in flight is never dropped to make room.
+fn trim_ready(cache: &mut Cache) {
+    const READY_CAP: usize = 64;
+    let mut rotated = 0;
+    while cache.flights.len() > READY_CAP && rotated < cache.order.len() {
+        let Some(old) = cache.order.pop_front() else {
+            break;
+        };
+        let settled = cache
+            .flights
+            .get(&old)
+            .is_some_and(|flight| flight.settled());
+        if settled {
+            cache.flights.remove(&old);
+        } else {
+            cache.order.push_back(old);
+            rotated += 1;
+        }
+    }
+}
+
 impl Flight {
-    fn is_spent(&self) -> bool {
-        matches!(*self.state.lock().expect("segment"), FetchState::Spent)
+    /// A failed download is not reused, so the next open can try again.
+    fn reusable(&self) -> bool {
+        !matches!(
+            *self.state.lock().expect("segment"),
+            FetchState::Ready(Err(_), _)
+        )
     }
 
-    fn finish(&self, result: Result<Vec<u8>, String>) {
+    fn settled(&self) -> bool {
+        matches!(
+            *self.state.lock().expect("segment"),
+            FetchState::Ready(Ok(_), _)
+        )
+    }
+
+    fn finish(&self, result: Result<Vec<u8>, String>, took: Duration) {
         let mut state = self.state.lock().expect("segment");
-        *state = FetchState::Ready(result);
+        *state = FetchState::Ready(result.map(Arc::<[u8]>::from), took);
         self.done.notify_all();
     }
 
-    fn wait(&self) -> Result<Vec<u8>, String> {
+    fn wait_timed(&self) -> Result<(Vec<u8>, Duration), String> {
         let mut state = self.state.lock().expect("segment");
         loop {
-            match std::mem::replace(&mut *state, FetchState::Pending) {
+            match &*state {
                 FetchState::Pending => {
                     state = self.done.wait(state).expect("segment");
                 }
-                FetchState::Ready(result) => {
-                    *state = FetchState::Spent;
-                    return result;
+                FetchState::Ready(Ok(bytes), took) => {
+                    return Ok((bytes.as_ref().to_vec(), *took));
                 }
-                FetchState::Spent => {
-                    *state = FetchState::Spent;
-                    return Err("segment was already read".to_owned());
-                }
+                FetchState::Ready(Err(error), _) => return Err(error.clone()),
             }
         }
     }
@@ -195,6 +246,9 @@ fn starts_with_ignore_ascii_case(bytes: &[u8], prefix: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::Duration;
+
     use super::*;
 
     #[test]
@@ -216,6 +270,26 @@ mod tests {
             "https://cdn.example/seg.ts",
         );
         assert_eq!(path, Path::new("https://cdn.example/seg.ts"));
+    }
+
+    #[test]
+    fn two_readers_both_receive_one_download() {
+        let flight = Arc::new(Flight {
+            state: Mutex::new(FetchState::Pending),
+            done: Condvar::new(),
+        });
+        let left = Arc::clone(&flight);
+        let right = Arc::clone(&flight);
+        let first = std::thread::spawn(move || left.wait_timed());
+        let second = std::thread::spawn(move || right.wait_timed());
+        std::thread::sleep(Duration::from_millis(30));
+        flight.finish(Ok(b"segment".to_vec()), Duration::from_secs(6));
+        let (left_bytes, left_took) = first.join().expect("reader").expect("bytes");
+        let (right_bytes, right_took) = second.join().expect("reader").expect("bytes");
+        assert_eq!(left_bytes, b"segment");
+        assert_eq!(right_bytes, b"segment");
+        assert_eq!(left_took, Duration::from_secs(6));
+        assert_eq!(right_took, Duration::from_secs(6));
     }
 
     #[test]

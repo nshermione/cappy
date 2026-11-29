@@ -62,7 +62,9 @@ fn max_edge_scales_planes_and_max_fps_drops_pictures() {
     let scaled = open_paused(sample_path()).expect("sample");
     scaled.set_max_edge(32);
     scaled.play();
-    let picture = wait_picture(&scaled, Duration::ZERO, |picture| picture.generation > 0);
+    let picture = wait_picture(&scaled, Duration::from_secs(1), |picture| {
+        picture.generation > 0
+    });
     assert_eq!(picture.planes.width, 32);
     assert_eq!(picture.planes.height, 32);
 
@@ -85,6 +87,7 @@ fn a_time_between_keyframes_shows_the_previous_preview() {
         crate::OpenOptions {
             audio: false,
             previews: true,
+            sound: None,
         },
     )
     .expect("gop");
@@ -141,11 +144,12 @@ fn hls_vod_seeks_into_the_next_segment_and_lists_audio() {
     assert_eq!(master.selected_audio(), Some(tracks[0].id));
 
     vod.seek(Duration::ZERO);
-    let back = vod.picture_at(Duration::ZERO);
-    assert_ne!(back.generation, 0, "the loaded start is still cached");
+    let back = wait_picture(&vod, Duration::ZERO, |picture| {
+        picture.generation != 0 && average_luma(&picture.planes.y) < 40
+    });
     assert!(
         average_luma(&back.planes.y) < 40,
-        "seeking back shows the first segment without fetching it again"
+        "seeking back plays the first segment from the stream again"
     );
 }
 
@@ -326,6 +330,7 @@ fn asking_for_audio_opens_the_clip_and_a_picture_open_stays_silent() {
         crate::OpenOptions {
             audio: true,
             previews: false,
+            sound: None,
         },
     )
     .expect("heard");
@@ -393,7 +398,9 @@ fn wait_picture(
         }
         assert!(
             Instant::now() < deadline,
-            "picture at {at:?} did not arrive"
+            "picture at {at:?} did not arrive published {} buffered {:?}",
+            source.published(),
+            source.buffered()
         );
         thread::sleep(Duration::from_millis(10));
     }

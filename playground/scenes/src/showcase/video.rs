@@ -1,4 +1,4 @@
-//! The video tab. File and HLS are the same player; the element owns the controls.
+//! The video tab. Each source is the same player; clicking one opens that locator.
 
 use std::path::PathBuf;
 
@@ -7,54 +7,104 @@ use cappy::prelude::*;
 
 use super::style::Class;
 
-const MUX_BUNNY: &str = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8";
+#[derive(Clone, PartialEq, Eq)]
+struct Clip {
+    title: &'static str,
+    locator: String,
+}
 
 #[component]
 pub struct VideoTab {}
 
 impl Component for VideoTab {
     fn setup(&self) -> Element {
-        let hls = reactive(false);
-        let file_mark = hls.clone();
-        let hls_mark = hls.clone();
-        let choose_file = hls.clone();
-        let choose_hls = hls.clone();
-        let choice = hls.clone();
+        let clips = clips();
+        let catalog = reactive(clips.clone());
+        let playing = reactive(vec![clips[0].clone()]);
+        let shown = playing;
         element! {
             div(class = [ThemeClass::Card, Class::Grow]) {
                 text("Video", class = ThemeClass::Subtitle)
                 text(
-                    "Big Buck Bunny. File is a 12 second local excerpt. HLS is the full Mux stream. Hover the picture for controls.",
+                    "Click a source to play it. Hover the picture for controls.",
                     class = ThemeClass::Muted,
-                ),
-                div(class = ThemeClass::Row) {
-                    div(
-                        class = ThemeClass::Btn,
-                        :class = if file_mark.get() { "" } else { "btn-primary" },
-                        key = "video-source-file",
-                        on_click = move |_| choose_file.set(false),
-                    ) {
-                        text("File")
-                    }
-                    div(
-                        class = ThemeClass::Btn,
-                        :class = if hls_mark.get() { "btn-primary" } else { "" },
-                        key = "video-source-hls",
-                        on_click = move |_| choose_hls.set(true),
-                    ) {
-                        text("HLS")
+                )
+                div(class = ThemeClass::Column, key = "video-sources") {
+                    for (clip in :catalog, key = clip.locator) {
+                        { source_link(playing, reactive(clip)) }
                     }
                 }
-                { if_else(
-                    move || choice.get(),
-                    || cappy_video::player(MUX_BUNNY).into_element(),
-                    || cappy_video::player(bunny_path().display().to_string()).into_element(),
-                ) }
+                div(key = "video-player") {
+                    for (clip in :shown, key = clip.locator) {
+                        { cappy_video::player(clip.with(|row| row.locator.clone())) }
+                    }
+                }
             }
         }
     }
 }
 
-fn bunny_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/big_buck_bunny.mp4")
+fn source_link(playing: Reactive<Vec<Clip>>, clip: Reactive<Clip>) -> Element {
+    let next = clip.get();
+    let pick = playing;
+    let mark = playing;
+    let selected = next.locator.clone();
+    let title = next.title;
+    let key_name = format!("video-link-{}", next.locator);
+    element! {
+        div(
+            class = ThemeClass::Btn,
+            :class = if mark.with(|list| list.first().is_some_and(|row| row.locator == selected)) {
+                "btn-primary"
+            } else {
+                ""
+            },
+            key = key_name,
+            on_click = move |_| pick.set(vec![next.clone()]),
+        ) {
+            text(title)
+        }
+    }
+}
+
+fn clips() -> Vec<Clip> {
+    vec![
+        Clip {
+            title: "2K 60fps file",
+            locator: local_path().display().to_string(),
+        },
+        Clip {
+            title: "Gradient · 6s",
+            locator:
+                "https://harshmandan.github.io/hls-demo-streams/streams/gradients-001/index.m3u8"
+                    .to_owned(),
+        },
+        Clip {
+            title: "Plasma · 6s",
+            locator: "https://harshmandan.github.io/hls-demo-streams/streams/plasma-001/index.m3u8"
+                .to_owned(),
+        },
+        Clip {
+            title: "Test card · 6s",
+            locator:
+                "https://harshmandan.github.io/hls-demo-streams/streams/testcard-001/index.m3u8"
+                    .to_owned(),
+        },
+        Clip {
+            title: "360p · 10s",
+            locator: "https://loremfile.dev/hls/360p-10s/index.m3u8".to_owned(),
+        },
+        Clip {
+            title: "720p · 10s",
+            locator: "https://loremfile.dev/hls/720p-10s/index.m3u8".to_owned(),
+        },
+        Clip {
+            title: "Big Buck Bunny",
+            locator: "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8".to_owned(),
+        },
+    ]
+}
+
+fn local_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/showcase_2k60.mp4")
 }

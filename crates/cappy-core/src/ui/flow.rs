@@ -408,6 +408,25 @@ impl Ui {
                 playing: true,
                 clock: None,
             }),
+            ElementContent::Sound {
+                clip,
+                volume,
+                playing,
+                repeat,
+            } => {
+                let gain = volume.get_untracked();
+                let hear = playing.get_untracked();
+                let again = repeat.get_untracked();
+                let voice = crate::sound::SoundBus::current()
+                    .map(|bus| bus.start(clip, gain, !hear, again))
+                    .unwrap_or_else(crate::sound::VoiceHandle::detached);
+                NodeContent::Sound {
+                    voice,
+                    volume,
+                    playing,
+                    repeat,
+                }
+            }
             ElementContent::Video { source, fit } => {
                 // A stage that is built again, such as leaving fullscreen, must keep the
                 // picture the source is already showing. Starting at 0 rewinds that clock.
@@ -459,7 +478,10 @@ impl Ui {
                 })
             }
         };
-        let initial_style = Style::inheriting(TextStyle::from_tokens(self.theme.tokens()));
+        let mut initial_style = Style::inheriting(TextStyle::from_tokens(self.theme.tokens()));
+        if matches!(content, NodeContent::Sound { .. }) {
+            initial_style.layout.display = cappy_style::Display::None;
+        }
         let node_disabled =
             disabled || matches!(&content, NodeContent::Input(field) if field.disabled);
         let node = Node {
@@ -552,6 +574,9 @@ impl Ui {
         }
         if let Some(binding) = place_binding {
             self.add_binding(id, BindingKind::Place(binding));
+        }
+        if matches!(self.nodes[id.index()].content, NodeContent::Sound { .. }) {
+            self.add_binding(id, BindingKind::Sound);
         }
         let parts = self.adopt_children(id, children, suppressed);
         self.nodes[id.index()].parts = parts;
@@ -933,6 +958,13 @@ impl Ui {
         self.damage_clipped(rect, clip);
         let _ = self.layout.remove(id);
         let geometry_key = self.nodes[id.index()].key.clone();
+        let voice = match &self.nodes[id.index()].content {
+            NodeContent::Sound { voice, .. } => Some(voice.clone()),
+            _ => None,
+        };
+        if let Some(voice) = voice {
+            voice.stop();
+        }
         let node = &mut self.nodes[id.index()];
         node.alive = false;
         node.children.clear();

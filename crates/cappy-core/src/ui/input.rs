@@ -1734,7 +1734,8 @@ impl Ui {
             | NodeContent::Text(_)
             | NodeContent::Image { .. }
             | NodeContent::Canvas(_)
-            | NodeContent::Video { .. } => return,
+            | NodeContent::Video { .. }
+            | NodeContent::Sound { .. } => return,
         };
         self.edit_input(id, |edit| edit.place(real, extend));
     }

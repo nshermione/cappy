@@ -1,0 +1,17 @@
+[package]
+name = "cappy-sound"
+description = "Default audio output for the cappy sound bus"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+cappy-core.workspace = true
+
+# The browser target has no cpal device here. Web Audio is not wired up.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+cpal = "0.15"
+
+[lints]
+workspace = true

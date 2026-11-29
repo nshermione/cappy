@@ -10,7 +10,6 @@ authors.workspace = true
 cappy-core.workspace = true
 cappy-dsl.workspace = true
 ffmpeg-next = "9.1"
-cpal = "0.15"
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
 ureq = { version = "2.12", default-features = false, features = ["tls"] }

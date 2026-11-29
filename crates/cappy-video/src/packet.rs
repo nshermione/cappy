@@ -61,6 +61,10 @@ pub(crate) trait PacketSource: Send {
 
     fn rewind(&mut self) {}
 
+    /// Move the demuxer to `at`. The next [`pull`](Self::pull) returns [`Pull::Reset`]
+    /// when this source had to discard decoded state itself.
+    fn seek_to(&mut self, _at: std::time::Duration) {}
+
     /// Codec facts learned from the first segment. `None` until that segment has been demuxed.
     fn config(&self) -> Option<StreamConfig> {
         None

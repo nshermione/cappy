@@ -16,6 +16,9 @@ use crate::bitmap::ObjectFit;
 use crate::canvas::{Canvas, CanvasDraw, CanvasFrame, CanvasTick};
 use crate::clipboard::Clipboard;
 use crate::image_source::ImageSource;
+use crate::prop::{ByHandle, ByValue, PropInput};
+use crate::reactive::{Reactive, RetirePlaceholder};
+use crate::sound::SoundClip;
 use crate::{ClickEvent, ImeEvent, KeyEvent, PointerEvent};
 
 pub(crate) type ClickHandler = Box<dyn FnMut(&ClickEvent)>;
@@ -48,6 +51,13 @@ pub(crate) enum ElementContent {
     Video {
         source: crate::VideoSource,
         fit: ObjectFit,
+    },
+    /// A sound with no box. Mount starts it, dispose stops it, and hiding does not.
+    Sound {
+        clip: SoundClip,
+        volume: Reactive<f32>,
+        playing: Reactive<bool>,
+        repeat: Reactive<bool>,
     },
     /// Transparent hole. Mount skips it until a parent replaces it with a child.
     Slot {
@@ -95,6 +105,32 @@ impl InputSpec {
             multiline: false,
             mask: false,
         }
+    }
+}
+
+/// Writes a sound gain. A decimal literal is `f64`, and gain is `f32`.
+#[doc(hidden)]
+pub trait IntoGain<Marker> {
+    fn apply_gain(self, slot: &mut Reactive<f32>);
+}
+
+impl IntoGain<ByValue> for f32 {
+    fn apply_gain(self, slot: &mut Reactive<f32>) {
+        slot.set(self);
+        slot.hold();
+    }
+}
+
+impl IntoGain<ByValue> for f64 {
+    fn apply_gain(self, slot: &mut Reactive<f32>) {
+        slot.set(self as f32);
+        slot.hold();
+    }
+}
+
+impl IntoGain<ByHandle> for Reactive<f32> {
+    fn apply_gain(self, slot: &mut Reactive<f32>) {
+        *slot = self;
     }
 }
 
@@ -399,6 +435,24 @@ pub fn video(source: crate::VideoSource) -> Element {
     })
 }
 
+/// A sound with no box. It plays while the node is mounted and stops when the node is disposed.
+/// [`show`](crate::show) hides the node and leaves the sound running.
+///
+/// `volume` is linear gain from `0` to `1`. `playing` pauses without rewinding. `repeat` loops
+/// the clip. Each accepts a value or a [`Reactive`](crate::Reactive) handle.
+///
+/// # Panics
+/// Panics when [`crate::Application::new`] has not run on this thread. The props are signals.
+#[must_use]
+pub fn sound(clip: SoundClip) -> Element {
+    Element::new(ElementContent::Sound {
+        clip,
+        volume: Reactive::placeholder(1.0),
+        playing: Reactive::placeholder(true),
+        repeat: Reactive::placeholder(false),
+    })
+}
+
 /// A hole where a `#[slot]` field is placed. `slot(self.body)` reads that field. The parent
 /// replaces the hole; an unfilled hole is omitted at mount.
 #[must_use]
@@ -592,6 +646,73 @@ impl Element {
         };
         *slot = fit;
         self
+    }
+
+    /// Linear gain for a [`sound`] element, from `0` to `1`. A plain number or a reactive handle.
+    ///
+    /// # Panics
+    /// Panics when the element is not a sound.
+    #[must_use]
+    pub fn volume<Value, Marker>(mut self, value: Value) -> Self
+    where
+        Value: IntoGain<Marker>,
+    {
+        self.write_sound_prop(|volume, _, _| value.apply_gain(volume));
+        self
+    }
+
+    /// `false` pauses a [`sound`] element and leaves the cursor in place.
+    ///
+    /// # Panics
+    /// Panics when the element is not a sound.
+    #[must_use]
+    pub fn playing<Value, Marker>(mut self, value: Value) -> Self
+    where
+        Value: PropInput<bool, Marker>,
+    {
+        self.write_sound_prop(|_, playing, _| value.apply(playing));
+        self
+    }
+
+    /// Loops a [`sound`] element when the clip reaches the end.
+    ///
+    /// # Panics
+    /// Panics when the element is not a sound.
+    #[must_use]
+    pub fn repeat<Value, Marker>(mut self, value: Value) -> Self
+    where
+        Value: PropInput<bool, Marker>,
+    {
+        self.write_sound_prop(|_, _, repeat| value.apply(repeat));
+        self
+    }
+
+    fn write_sound_prop(
+        &mut self,
+        write: impl FnOnce(&mut Reactive<f32>, &mut Reactive<bool>, &mut Reactive<bool>),
+    ) {
+        let ElementContent::Sound {
+            volume,
+            playing,
+            repeat,
+            ..
+        } = &mut self.content
+        else {
+            panic!("volume(), playing(), and repeat() are only for sound elements");
+        };
+        let previous_volume = *volume;
+        let previous_playing = *playing;
+        let previous_repeat = *repeat;
+        write(volume, playing, repeat);
+        if previous_volume != *volume {
+            RetirePlaceholder::dispose_if_placeholder(previous_volume);
+        }
+        if previous_playing != *playing {
+            RetirePlaceholder::dispose_if_placeholder(previous_playing);
+        }
+        if previous_repeat != *repeat {
+            RetirePlaceholder::dispose_if_placeholder(previous_repeat);
+        }
     }
 
     /// Adds classes from a space-separated list, e.g. `"btn btn-primary"`, or a single typed
@@ -865,8 +986,9 @@ impl Element {
                     | ElementContent::Input(_)
                     | ElementContent::Canvas(_)
                     | ElementContent::Video { .. }
+                    | ElementContent::Sound { .. }
             ),
-            "image, input, canvas, and video elements cannot have children"
+            "image, input, canvas, video, and sound elements cannot have children"
         );
         self.children.push(child.into_element());
         self
@@ -988,6 +1110,7 @@ impl fmt::Debug for Element {
             ElementContent::Image { .. } => "image".to_owned(),
             ElementContent::Canvas(_) => "canvas".to_owned(),
             ElementContent::Video { .. } => "video".to_owned(),
+            ElementContent::Sound { .. } => "sound".to_owned(),
             ElementContent::Slot { index } => format!("slot({index})"),
             ElementContent::Fragment(children) => format!("fragment({})", children.len()),
             ElementContent::Flow(_) => "flow".to_owned(),

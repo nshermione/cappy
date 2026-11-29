@@ -121,6 +121,16 @@ pub trait VideoMedia: Send + Sync {
         None
     }
 
+    /// Encoded media still buffered, as inclusive ranges. Empty when nothing is loaded.
+    fn buffered(&self) -> Vec<(Duration, Duration)> {
+        Vec::new()
+    }
+
+    /// Oldest and newest picture still in the live queue.
+    fn queued_bounds(&self) -> Option<(Duration, Duration)> {
+        None
+    }
+
     /// Media time last asked for by the node.
     fn presented(&self) -> Duration {
         Duration::ZERO
@@ -400,6 +410,16 @@ impl VideoSource {
         self.media.preview_at(at)
     }
 
+    /// Encoded ranges still buffered. Custom controls draw these the way a
+    /// `video` element draws `buffered`.
+    pub fn buffered(&self) -> Vec<(Duration, Duration)> {
+        self.media.buffered()
+    }
+
+    pub(crate) fn queued_bounds(&self) -> Option<(Duration, Duration)> {
+        self.media.queued_bounds()
+    }
+
     pub fn presented(&self) -> Duration {
         self.media.presented()
     }
@@ -514,6 +534,11 @@ impl VideoMedia for Scripted {
             .iter()
             .find(|frame| frame.pts > at)
             .map(|frame| frame.pts)
+    }
+
+    fn latest_pts(&self) -> Option<Duration> {
+        let state = self.state.lock().expect("video source lock");
+        state.frames.last().map(|frame| frame.pts)
     }
 }
 
