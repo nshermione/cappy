@@ -2,7 +2,7 @@
 //! the window. This module does not know which window manager that host uses.
 
 use crate::Context;
-use crate::element::Element;
+use crate::element::{Element, IntoElement};
 use crate::reactive::runtime;
 
 /// Identifies one popup surface requested from a [`Context`].
@@ -54,16 +54,17 @@ pub enum SurfaceCommand {
 impl Context {
     /// Queues a popup window and wakes the host.
     ///
-    /// `build` receives the id so the popup can close itself. The element is mounted later, on
-    /// the new [`crate::Ui`]. Calling this again opens another window.
-    pub fn open_surface(
-        &self,
-        options: SurfaceOptions,
-        build: impl FnOnce(SurfaceId) -> Element,
-    ) -> SurfaceId {
+    /// `build` receives the id so the popup can close itself. It returns an [`Element`] or a
+    /// [`Component`](crate::Component). The element is mounted later, on the new [`crate::Ui`].
+    /// Calling this again opens another window.
+    pub fn open_surface<Build, Node>(&self, options: SurfaceOptions, build: Build) -> SurfaceId
+    where
+        Build: FnOnce(SurfaceId) -> Node,
+        Node: IntoElement,
+    {
         let _ = self;
         let id = Self::allocate_surface();
-        let root = build(id);
+        let root = build(id).into_element();
         let runtime = runtime();
         runtime
             .surfaces

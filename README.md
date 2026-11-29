@@ -330,7 +330,7 @@ impl Component for Badge {
         Some(Class::sheet())
     }
 
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         let counter = use_store(Counter);
         element! {
             div(class = Class::Root, on_click = on(Self::press)) {
@@ -351,13 +351,15 @@ impl Badge {
 }
 ```
 
-`#[component]` rewrites the struct. Plain fields become reactive state. `#[prop]` fields are parent inputs. `#[event]` fields are listeners. `#[slot]` fields are positions for parent children and must be `Element`. `#[props]`, `#[events]`, `#[slots]` and `#[state]` start a section that runs through the following fields. The macro adds `new`, `open` and `Clone`. `render` stays a handwritten `Component` impl. Do not also derive `Default` or apply `#[store]`. `class`, `style` and `key` are reserved for the root element.
+`#[component]` rewrites the struct. Plain fields become reactive state. `#[prop]` fields are parent inputs. `#[event]` fields are listeners. `#[slot]` fields are positions for parent children and must be `Element`. `#[props]`, `#[events]`, `#[slots]` and `#[state]` start a section that runs through the following fields. The macro adds `new`, `open` and `Clone`. `setup` stays a handwritten `Component` impl. Do not also derive `Default` or apply `#[store]`. `class`, `style` and `key` are reserved for the root element.
+
+`setup` returns the `Element` stored in the tree, and it runs once. A parent takes `IntoElement`: an element, a component, or an `element!` builder. Implementing `Component` is enough. That blanket calls `setup`, installs hooks, stamps the stylesheet, and marks the root so a slot walk stops there. `impl<C: Component> From<C> for Element` cannot, because it overlaps `impl<T> From<T> for T`.
 
 `#[store]` rewrites each field into its tracked form and implements `Singleton`. `use_store(Counter)` returns the one value of that type in the current context. Fields start from `Default`. `use_local_store(Counter)` builds another value the same way and does not touch the singleton. A context reused for another scene still holds the previous singletons; the showcase resets them in `showcase()`.
 
 `on(Self::press)` adapts a method to a listener. The method receives `&self` and the event.
 
-`on_before_mount`, `on_mounted`, `on_before_unmount`, `on_unmounted` and `on_updated` register during `render`. A parent `before_mount` runs before its children mount, and its `mounted` runs after them. Unmount follows the same order, parent `before_unmount` first. `show` hides the component and leaves it mounted. `if` and `for` unmount a branch they drop. `on_updated` runs on every `Ui::update` for that component only, and the host keeps scheduling frames while it is mounted. The mounted tree stays; the hook writes signals and those bindings flush in the same update. A call outside `render` panics.
+`on_before_mount`, `on_mounted`, `on_before_unmount`, `on_unmounted` and `on_updated` register during `setup`. A parent `before_mount` runs before its children mount, and its `mounted` runs after them. Unmount follows the same order, parent `before_unmount` first. `show` hides the component and leaves it mounted. `if` and `for` unmount a branch they drop. `on_updated` runs on every `Ui::update` for that component only, and the host keeps scheduling frames while it is mounted. The mounted tree stays; the hook writes signals and those bindings flush in the same update. A call outside `setup` panics.
 
 ### Themes
 

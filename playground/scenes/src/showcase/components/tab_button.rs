@@ -15,7 +15,7 @@ pub(super) struct TabButton {
 }
 
 impl Component for TabButton {
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         let selected = self.selected;
         let tab = self.tab.get();
         element! {

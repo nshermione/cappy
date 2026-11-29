@@ -10,7 +10,7 @@ use super::super::style::Class;
 pub(super) struct Header {}
 
 impl Component for Header {
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         let app = use_store(AppStore);
         let themes = Context::current().themes();
         element! {

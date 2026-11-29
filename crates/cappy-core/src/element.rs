@@ -256,7 +256,7 @@ impl<C, T> Slot<C, T> {
     }
 }
 
-/// Set on the root a component renders. A slot walk does not enter a nested component root.
+/// Set on the root a component sets up. A slot walk does not enter a nested component root.
 const COMPONENT_SLOT_OWNER: u32 = 1;
 
 /// Where keyboard focus may move inside an element.
@@ -322,9 +322,9 @@ pub struct Element {
     pub(crate) children: Vec<Element>,
     /// Non-zero on a component root. Nested slot walks stop at a different owner.
     pub(crate) slot_owner: u32,
-    /// The rendered tree contains slot holes, so unnamed children fill the first slot.
+    /// The built tree contains slot holes, so unnamed children fill the first slot.
     pub(crate) accepts_slots: bool,
-    /// Hooks from the component that rendered this element. Mount moves them onto the runtime.
+    /// Hooks from the component that set up this element. Mount moves them onto the runtime.
     pub(crate) lifecycle: Option<crate::lifecycle::Lifecycle>,
     /// Painted and hit above the tree, outside ancestor overflow, and out of parent flow.
     pub(crate) overlay: bool,
@@ -407,10 +407,18 @@ pub fn slot<C, T>(slot: Slot<C, T>) -> Element {
 }
 
 /// Splices `children` into the parent. The fragment itself is not a layout node.
+/// Each item implements [`IntoElement`].
 #[must_use]
-pub fn fragment(children: impl IntoIterator<Item = impl Into<Element>>) -> Element {
+pub fn fragment<I>(children: I) -> Element
+where
+    I: IntoIterator,
+    I::Item: IntoElement,
+{
     Element::new(ElementContent::Fragment(
-        children.into_iter().map(Into::into).collect(),
+        children
+            .into_iter()
+            .map(IntoElement::into_element)
+            .collect(),
     ))
 }
 
@@ -422,8 +430,15 @@ pub fn fragment(children: impl IntoIterator<Item = impl Into<Element>>) -> Eleme
 /// `for_each` that drops this `show` disposes it, hidden or not. Keep [`slot`] out of `view`:
 /// slots are filled before mount.
 #[must_use]
-pub fn show(when: impl Fn() -> bool + 'static, view: impl Fn() -> Element + 'static) -> Element {
-    Element::new(ElementContent::Flow(crate::ui::flow::show_spec(when, view)))
+pub fn show<View, Node>(when: impl Fn() -> bool + 'static, view: View) -> Element
+where
+    View: Fn() -> Node + 'static,
+    Node: IntoElement,
+{
+    Element::new(ElementContent::Flow(crate::ui::flow::show_spec(
+        when,
+        move || view().into_element(),
+    )))
 }
 
 /// Keeps the branch `when` selects and disposes the other one, including every nested `show`,
@@ -432,15 +447,21 @@ pub fn show(when: impl Fn() -> bool + 'static, view: impl Fn() -> Element + 'sta
 /// `when` is the only value this node tracks. Both builders run outside that tracking.
 /// Keep [`slot`] out of either branch: slots are filled before mount.
 #[must_use]
-pub fn if_else(
+pub fn if_else<Then, ThenNode, Else, ElseNode>(
     when: impl Fn() -> bool + 'static,
-    then_branch: impl Fn() -> Element + 'static,
-    else_branch: impl Fn() -> Element + 'static,
-) -> Element {
+    then_branch: Then,
+    else_branch: Else,
+) -> Element
+where
+    Then: Fn() -> ThenNode + 'static,
+    ThenNode: IntoElement,
+    Else: Fn() -> ElseNode + 'static,
+    ElseNode: IntoElement,
+{
     Element::new(ElementContent::Flow(crate::ui::flow::branch_spec(
         when,
-        then_branch,
-        else_branch,
+        move || then_branch().into_element(),
+        move || else_branch().into_element(),
     )))
 }
 
@@ -455,18 +476,22 @@ pub fn if_else(
 /// # Panics
 /// Panics when two items in one pass share a key.
 #[must_use]
-pub fn for_each<T, K>(
+pub fn for_each<T, K, View, Node>(
     read: impl Fn(&mut dyn FnMut(&T)) + 'static,
     key_of: impl for<'a> Fn(&'a T) -> &'a K + 'static,
-    view: impl Fn(crate::Signal<T>) -> Element + 'static,
+    view: View,
 ) -> Element
 where
     T: Clone + PartialEq + 'static,
     K: ToOwned + Eq + std::hash::Hash + ?Sized + 'static,
     K::Owned: Clone + Eq + std::hash::Hash + std::borrow::Borrow<K> + 'static,
+    View: Fn(crate::Signal<T>) -> Node + 'static,
+    Node: IntoElement,
 {
     Element::new(ElementContent::Flow(crate::ui::flow::repeat_spec(
-        read, key_of, view,
+        read,
+        key_of,
+        move |item| view(item).into_element(),
     )))
 }
 
@@ -490,19 +515,23 @@ where
 /// Each row sits in a slot of height `extent` that does not shrink. A row binding can run in the
 /// same turn the index leaves the window, so `view` should tolerate a missing item.
 #[must_use]
-pub fn list_window(
+pub fn list_window<View, Node>(
     scroller: impl Into<String>,
     count: impl Fn() -> usize + 'static,
     extent: f32,
     buffer: usize,
-    view: impl Fn(usize) -> Element + 'static,
-) -> Element {
+    view: View,
+) -> Element
+where
+    View: Fn(usize) -> Node + 'static,
+    Node: IntoElement,
+{
     Element::new(ElementContent::Flow(crate::ui::flow::window_spec(
         scroller.into(),
         count,
         extent,
         buffer,
-        view,
+        move |index| view(index).into_element(),
     )))
 }
 
@@ -854,7 +883,7 @@ impl Element {
             .fold(self, |element, child| element.child(child))
     }
 
-    /// Remembers that this component rendered slot holes. Later unnamed children then fill the
+    /// Remembers that this component's setup left slot holes. Later unnamed children then fill the
     /// first slot instead of appending to the root.
     #[doc(hidden)]
     #[must_use]
@@ -973,24 +1002,33 @@ impl fmt::Debug for Element {
     }
 }
 
-/// A reusable piece of UI that renders to an [`Element`].
+/// A reusable piece of UI. [`setup`](Component::setup) builds its [`Element`] once, when a parent
+/// places the component. Later frames update signals and leave that tree in place.
 ///
-/// [`stylesheet`](Component::stylesheet) is stamped onto every node `render` returns that does not
+/// [`stylesheet`](Component::stylesheet) is stamped onto every node `setup` returns that does not
 /// already carry a sheet. It is not registered on the theme. A class the sheet does not define
 /// still resolves against the theme. `None` is not stamped.
 pub trait Component: Clone {
-    fn render(&self) -> Element;
+    /// Builds this component's tree once.
+    fn setup(&self) -> Element;
 
     fn stylesheet() -> Option<Arc<Stylesheet>> {
         None
     }
 }
 
-/// Converts a builder or component into the [`Element`] stored in the tree.
+/// What a parent accepts: an [`Element`], a [`Component`], or an `element!` builder.
 ///
-/// [`Element`] returns itself. A [`Component`] renders, then marks that root so a slot walk stops
-/// there. The `element!` builders for [`div`], [`text`], [`image`] and [`input`] do not: they call
-/// those functions.
+/// [`Element`] is the node stored in the tree, and the value [`Component::setup`] returns.
+/// `child`, [`fragment`], [`show`], [`if_else`], [`for_each`] and [`list_window`] take this trait
+/// and call [`into_element`](IntoElement::into_element) once. `impl<C: Component> From<C> for
+/// Element` would overlap `impl<T> From<T> for T`, so the conversion lives here. The blanket for
+/// every [`Component`] runs `setup`, installs hooks, stamps the stylesheet, and marks that root so
+/// a slot walk stops there. Implementing [`Component`] is enough.
+///
+/// [`Element`] returns itself. The `element!` builders for [`div`], [`text`], [`image`] and
+/// [`input`] call those functions and leave `slot_owner` at 0, so a parent can still see slot
+/// holes nested inside.
 pub trait IntoElement {
     fn into_element(self) -> Element;
 }
@@ -1005,7 +1043,7 @@ impl<C: Component + 'static> IntoElement for C {
     fn into_element(self) -> Element {
         crate::Context::current().with(&self, || {
             let guard = crate::reactive::runtime().begin_hooks();
-            let mut element = self.render();
+            let mut element = self.setup();
             if let Some(mut hooks) = guard.finish() {
                 hooks.inner = element.lifecycle.take().map(Box::new);
                 element.lifecycle = Some(hooks);
@@ -1346,7 +1384,7 @@ mod tests {
     }
 
     impl Component for Badge {
-        fn render(&self) -> Element {
+        fn setup(&self) -> Element {
             text(self.text).class("badge")
         }
     }

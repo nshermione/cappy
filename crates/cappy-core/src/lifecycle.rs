@@ -1,4 +1,4 @@
-//! Hooks a component registers while it renders. Mount, unmount and frame ticks run them later.
+//! Hooks a component registers while it sets up. Mount, unmount and frame ticks run them later.
 
 use std::rc::Rc;
 
@@ -6,7 +6,7 @@ use crate::reactive::{Runtime, runtime};
 
 pub(crate) type Hook = Box<dyn FnMut()>;
 
-/// Hooks collected for one component render, plus a lifecycle already stored on the same element
+/// Hooks collected for one component setup, plus a lifecycle already stored on the same element
 /// when this component returned that child directly.
 #[derive(Default)]
 pub(crate) struct Lifecycle {
@@ -48,14 +48,14 @@ impl HookFrame {
     }
 }
 
-/// Pops the frame [`Runtime::begin_hooks`] pushed, including when `render` panics.
+/// Pops the frame [`Runtime::begin_hooks`] pushed, including when `setup` panics.
 pub(crate) struct HookGuard {
     runtime: Rc<Runtime>,
     finished: bool,
 }
 
 impl HookGuard {
-    /// The hooks registered in this frame. `None` when `render` registered nothing.
+    /// The hooks registered in this frame. `None` when `setup` registered nothing.
     pub(crate) fn finish(mut self) -> Option<Lifecycle> {
         self.finished = true;
         self.runtime.pop_hook_frame()
@@ -104,7 +104,7 @@ pub(crate) fn run_hooks(hooks: &mut [Hook]) {
 /// A parent hook runs before its children mount. Hooks on one component run in registration order.
 ///
 /// # Panics
-/// Panics when called outside [`Component::render`](crate::Component::render).
+/// Panics when called outside [`Component::setup`](crate::Component::setup).
 pub fn on_before_mount(hook: impl FnMut() + 'static) {
     register("on_before_mount", Box::new(hook), |frame| {
         &mut frame.before_mount
@@ -117,7 +117,7 @@ pub fn on_before_mount(hook: impl FnMut() + 'static) {
 /// rect is still empty. Hooks on one component run in registration order.
 ///
 /// # Panics
-/// Panics when called outside [`Component::render`](crate::Component::render).
+/// Panics when called outside [`Component::setup`](crate::Component::setup).
 pub fn on_mounted(hook: impl FnMut() + 'static) {
     register("on_mounted", Box::new(hook), |frame| &mut frame.mounted);
 }
@@ -128,7 +128,7 @@ pub fn on_mounted(hook: impl FnMut() + 'static) {
 /// this. `if` and `for` do, when they drop the branch. Hooks run in registration order.
 ///
 /// # Panics
-/// Panics when called outside [`Component::render`](crate::Component::render).
+/// Panics when called outside [`Component::setup`](crate::Component::setup).
 pub fn on_before_unmount(hook: impl FnMut() + 'static) {
     register("on_before_unmount", Box::new(hook), |frame| {
         &mut frame.before_unmount
@@ -141,7 +141,7 @@ pub fn on_before_unmount(hook: impl FnMut() + 'static) {
 /// registration order.
 ///
 /// # Panics
-/// Panics when called outside [`Component::render`](crate::Component::render).
+/// Panics when called outside [`Component::setup`](crate::Component::setup).
 pub fn on_unmounted(hook: impl FnMut() + 'static) {
     register("on_unmounted", Box::new(hook), |frame| &mut frame.unmounted);
 }
@@ -153,7 +153,7 @@ pub fn on_unmounted(hook: impl FnMut() + 'static) {
 /// can hide the component and the hook still runs. Hooks run in registration order.
 ///
 /// # Panics
-/// Panics when called outside [`Component::render`](crate::Component::render).
+/// Panics when called outside [`Component::setup`](crate::Component::setup).
 pub fn on_updated(hook: impl FnMut() + 'static) {
     register("on_updated", Box::new(hook), |frame| &mut frame.updated);
 }
@@ -162,7 +162,7 @@ fn register(name: &'static str, hook: Hook, slot: fn(&mut HookFrame) -> &mut Vec
     let runtime = runtime();
     let mut frames = runtime.hook_frames.borrow_mut();
     let Some(frame) = frames.last_mut() else {
-        panic!("{name} called outside a component render");
+        panic!("{name} called outside a component setup");
     };
     slot(frame).push(hook);
 }

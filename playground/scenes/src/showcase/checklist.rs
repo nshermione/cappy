@@ -18,7 +18,7 @@ const EXTRA_TASKS: usize = 16;
 pub struct ChecklistTab {}
 
 impl Component for ChecklistTab {
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         let tasks = reactive(
             TASKS
                 .iter()

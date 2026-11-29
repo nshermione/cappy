@@ -38,7 +38,7 @@ pub struct App {
 }
 
 impl Component for App {
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         let app = use_store(AppStore);
         let selected = self.tab;
         element! {

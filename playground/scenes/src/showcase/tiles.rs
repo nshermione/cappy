@@ -13,7 +13,7 @@ pub struct TilesTab {
 }
 
 impl Component for TilesTab {
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         let selected = self.selected;
         let tiles = (0..TILE_COUNT).map(|index| tile(index, selected));
         element! {

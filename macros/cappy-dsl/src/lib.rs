@@ -38,10 +38,11 @@ pub use cappy_macros::{slot_self, ui_closure};
 ///   applied to the element `into_element` returns. Other fields are setters on the builder.
 ///   Without slots, children are appended. With slots, the first child that has no `slot = name`
 ///   fills the first slot, `slot = name` fills that slot, and further unnamed children are dropped.
-/// - `slot(field)` inside a component's `render` places that `#[slot]` field. It reads
+/// - `slot(field)` inside a component's `setup` places that `#[slot]` field. It reads
 ///   `self.field`.
-/// - `{ expression }` embeds an element; `{ ..iterator }` embeds every element it yields. A
-///   function that returns an element is written here, not as `name(...)`.
+/// - `{ expression }` embeds anything that implements [`IntoElement`](cappy_core::IntoElement):
+///   an element, a component, or a builder. `{ ..iterator }` embeds every item it yields. A
+///   function that returns one of those is written here, not as `name(...)`.
 /// - `show (:cond) { ... }` keeps its nodes and hides them while `cond` is false.
 /// - `if (:cond) { ... } else { ... }` disposes the branch that is not selected, including
 ///   nested `show`, `if` and `for`. `else` may be omitted or written `else if`.

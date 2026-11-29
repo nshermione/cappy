@@ -12,7 +12,7 @@ use super::style::Class;
 pub struct CounterTab {}
 
 impl Component for CounterTab {
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         let shared = use_store(Counter);
         let mirror = use_store(Counter);
         let local = use_local_store(Counter);

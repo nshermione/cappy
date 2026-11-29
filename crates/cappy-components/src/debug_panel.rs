@@ -22,7 +22,7 @@ impl DebugPanel {
 }
 
 impl Component for DebugPanel {
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         let stats = Context::current().debug_stats();
         div()
             .overlay()

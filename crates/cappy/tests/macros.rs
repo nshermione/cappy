@@ -20,7 +20,7 @@ struct InfoCard {
 }
 
 impl Component for InfoCard {
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         let mut card = div()
             .class(Class::Card.as_str())
             .key("card")
@@ -143,7 +143,7 @@ struct Badge {
 }
 
 impl Component for Badge {
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         element! {
             div(class = "badge", key = "badge") {
                 text(:format!("{}", self.label))

@@ -14,7 +14,7 @@ pub struct PaintTab {
 }
 
 impl Component for PaintTab {
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         let pixels = landscape();
         let lifted = self.lifted;
         element! {

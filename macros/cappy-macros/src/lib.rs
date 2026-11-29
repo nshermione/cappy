@@ -144,7 +144,7 @@ pub fn store(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// `#[props]` on a component is that section marker. It is not `#[props(skip)]` from
 /// `#[derive(Props)]`. A slot field is stored as a [`Copy`](core::marker::Copy) marker, not
 /// the child element, and its type must be `Element`. The macro adds `new(cx, ...)`, `open(cx)` and
-/// [`Clone`](core::clone::Clone). Do not also derive `Default` or apply `#[store]`. `render` stays
+/// [`Clone`](core::clone::Clone). Do not also derive `Default` or apply `#[store]`. `setup` stays
 /// a handwritten `Component` impl.
 ///
 /// `class`, `style` and `key` are reserved for the root element.

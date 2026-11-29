@@ -13,7 +13,7 @@ const MUX_BUNNY: &str = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8";
 pub struct VideoTab {}
 
 impl Component for VideoTab {
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         let hls = reactive(false);
         let file_mark = hls.clone();
         let hls_mark = hls.clone();

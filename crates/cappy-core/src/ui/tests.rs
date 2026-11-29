@@ -846,7 +846,7 @@ fn component_stylesheet_covers_the_rendered_tree() {
             Some(sheet())
         }
 
-        fn render(&self) -> Element {
+        fn setup(&self) -> Element {
             div().class("card").key("panel").children([
                 div().class("card").key("inner"),
                 div().class("card").key("own").stylesheet(own_sheet()),
@@ -2710,7 +2710,7 @@ struct HookChild {
 }
 
 impl Component for HookChild {
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         on_before_mount(phase(&self.log, "child:before_mount"));
         on_mounted(phase(&self.log, "child:mounted"));
         on_mounted(|| use_store(SingletonOf::<HookNote>::new()).value.set(4));
@@ -2739,7 +2739,7 @@ struct HookParent {
 }
 
 impl Component for HookParent {
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         on_before_mount(phase(&self.log, "parent:before_mount"));
         on_before_mount(phase(&self.log, "parent:before_mount_2"));
         on_mounted(phase(&self.log, "parent:mounted"));
@@ -2757,7 +2757,7 @@ struct HookChain {
 }
 
 impl Component for HookChain {
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         on_before_mount(phase(&self.log, "chain:before_mount"));
         on_mounted(phase(&self.log, "chain:mounted"));
         on_before_unmount(phase(&self.log, "chain:before_unmount"));
@@ -2775,7 +2775,7 @@ struct HookFragment {
 }
 
 impl Component for HookFragment {
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         on_mounted(phase(&self.log, "fragment:mounted"));
         on_unmounted(phase(&self.log, "fragment:unmounted"));
         fragment([text("a").key("a"), text("b").key("b")])
@@ -2789,7 +2789,7 @@ struct HookTicker {
 }
 
 impl Component for HookTicker {
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         let ticks = Rc::clone(&self.ticks);
         on_updated(move || ticks.set(ticks.get() + 1));
         let value = self.value.clone();
@@ -2805,7 +2805,7 @@ struct HookQuiet {
 }
 
 impl Component for HookQuiet {
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         let mounts = Rc::clone(&self.mounts);
         on_mounted(move || mounts.set(mounts.get() + 1));
         div().key("quiet")
@@ -2921,7 +2921,7 @@ fn component_without_hooks_adds_no_boundary() {
     struct Plain {}
 
     impl Component for Plain {
-        fn render(&self) -> Element {
+        fn setup(&self) -> Element {
             div().key("plain")
         }
     }
@@ -2972,7 +2972,7 @@ fn show_hides_a_component_without_unmounting_and_keeps_its_frame_tick() {
     }
 
     impl Component for HookShown {
-        fn render(&self) -> Element {
+        fn setup(&self) -> Element {
             on_mounted(phase(&self.log, "shown:mounted"));
             on_unmounted(phase(&self.log, "shown:unmounted"));
             let ticks = Rc::clone(&self.ticks);
@@ -3039,7 +3039,7 @@ fn if_branch_unmounts_the_component_it_drops_and_releases_its_slot() {
     }
 
     impl Component for HookBranch {
-        fn render(&self) -> Element {
+        fn setup(&self) -> Element {
             let name = self.name;
             on_mounted(phase(
                 &self.log,
@@ -3127,8 +3127,8 @@ fn on_updated_reruns_every_frame_and_flushes_a_signal_in_that_update() {
 }
 
 #[test]
-#[should_panic(expected = "on_mounted called outside a component render")]
-fn on_mounted_outside_render_panics() {
+#[should_panic(expected = "on_mounted called outside a component setup")]
+fn on_mounted_outside_setup_panics() {
     let _cx = context();
     on_mounted(|| {});
 }
@@ -5313,7 +5313,7 @@ fn on_mounted_arms_a_timeout_before_layout() {
     }
 
     impl Component for Note {
-        fn render(&self) -> Element {
+        fn setup(&self) -> Element {
             let fired = Rc::clone(&self.fired);
             on_mounted(move || {
                 let fired = Rc::clone(&fired);

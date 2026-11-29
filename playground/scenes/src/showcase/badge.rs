@@ -42,7 +42,7 @@ impl Component for Badge {
         Some(Class::sheet())
     }
 
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         let counter = use_store(Counter);
         element! {
             div(class = Class::Root, on_click = on(Self::press)) {

@@ -38,7 +38,7 @@ impl Component for Badge {
         Some(BadgeClass::sheet())
     }
 
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         let cx = Context::current();
         element! {
             div(class = BadgeClass::Root, key = "badge-root", on_click = cx.on(Self::press)) {
@@ -188,7 +188,7 @@ struct Panel {
 }
 
 impl Component for Panel {
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         let cx = Context::current();
         element! {
             div(key = "panel") {
@@ -206,7 +206,7 @@ struct Frame {
 }
 
 impl Component for Frame {
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         let cx = Context::current();
         element! {
             div(key = "frame") {
@@ -225,7 +225,7 @@ struct Inner {
 }
 
 impl Component for Inner {
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         let cx = Context::current();
         element! {
             div(key = "inner") { slot(body) }
@@ -240,7 +240,7 @@ struct Outer {
 }
 
 impl Component for Outer {
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         let cx = Context::current();
         element! {
             div(key = "outer") {
@@ -255,7 +255,7 @@ impl Component for Outer {
 fn slots_land_in_declaration_order_and_drop_the_rest() {
     let cx = context();
     let panel = Panel::open();
-    let _rendered = panel.render();
+    let _rendered = panel.setup();
     let _again = panel.clone();
     let ui = settled(element! {
         Panel(class = ThemeClass::Muted, key = "hosted") {
@@ -332,7 +332,7 @@ struct Shelf {
 }
 
 impl Component for Shelf {
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         let cx = Context::current();
         element! {
             div(key = "shelf") {

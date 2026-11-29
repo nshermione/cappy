@@ -63,7 +63,7 @@ pub struct MotionTab {
 }
 
 impl Component for MotionTab {
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         let tracks = ease_section();
         let playback = playback_row(self.sequence, self.parallel);
         element! {

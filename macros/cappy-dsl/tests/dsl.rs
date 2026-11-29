@@ -50,7 +50,7 @@ impl Badge {
 }
 
 impl Component for Badge {
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         div()
             .class("badge")
             .key("badge")
@@ -434,7 +434,7 @@ impl Mark {
 }
 
 impl Component for Mark {
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         text("mark")
     }
 }

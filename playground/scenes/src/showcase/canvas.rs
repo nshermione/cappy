@@ -20,7 +20,7 @@ const GROUND: Color = Color::rgba(148, 163, 184, 120);
 pub struct CanvasTab {}
 
 impl Component for CanvasTab {
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         element! {
             div(class = [ThemeClass::Card, Class::Grow]) {
                 text("Canvas", class = ThemeClass::Subtitle)

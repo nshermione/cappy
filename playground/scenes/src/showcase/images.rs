@@ -9,7 +9,7 @@ use super::style::Class;
 pub struct ImagesTab {}
 
 impl Component for ImagesTab {
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         element! {
             div(class = [ThemeClass::Card, Class::Grow]) {
                 text("Images", class = ThemeClass::Subtitle)

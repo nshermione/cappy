@@ -114,7 +114,7 @@ impl Player {
 }
 
 impl Component for Player {
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         let opened: Reactive<Option<Result<VideoSource, String>>> = reactive(None);
         let fill = reactive(false);
         let locator = self.locator.get();
@@ -192,7 +192,7 @@ struct Stage {
 }
 
 impl Component for Stage {
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         let source = self.source.clone();
         let pixels = Reactive::new((0_u32, 0_u32));
         let chrome = Chrome {
@@ -314,7 +314,7 @@ struct ClockHost {
 }
 
 impl Component for ClockHost {
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         let clock = self.chrome.clone();
         on_mounted(move || arm_clock(clock.clone()));
         fragment(Vec::<Element>::new())

@@ -1,5 +1,5 @@
 //! The value passed through the UI. [`Application::new`] installs one runtime on this thread.
-//! Signals, listeners and component render all use it. [`Context::current`] reads that runtime.
+//! Signals, listeners and component setup all use it. [`Context::current`] reads that runtime.
 
 use std::fmt;
 use std::marker::PhantomData;
@@ -91,9 +91,9 @@ impl Context {
         body()
     }
 
-    /// Binds `method` to the component [`Context::with`] is rendering.
+    /// Binds `method` to the component [`Context::with`] is setting up.
     ///
-    /// The returned closure owns a clone of that component, so it outlives `render`. The method
+    /// The returned closure owns a clone of that component, so it outlives `setup`. The method
     /// receives `&self`, then the event. The call runs inside [`Context::with`], so a nested
     /// [`Context::on`] sees that component.
     ///

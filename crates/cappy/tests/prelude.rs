@@ -13,7 +13,7 @@ struct Greeting {
 }
 
 impl Component for Greeting {
-    fn render(&self) -> Element {
+    fn setup(&self) -> Element {
         let cx = Context::current();
         element! {
             div(class = Class::Card.as_str(), key = "greeting") {
