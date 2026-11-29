@@ -27,6 +27,17 @@ impl Ui {
         self.style_dirty = true;
     }
 
+    /// Marks every live node dirty. A size-class change restyles the mounted tree in place.
+    pub(super) fn restyle_all(&mut self) {
+        for index in 0..self.nodes.len() {
+            if !self.nodes[index].alive {
+                continue;
+            }
+            let id = NodeId::new(index as u32, self.nodes[index].generation);
+            self.mark_style_dirty(id);
+        }
+    }
+
     pub(super) fn mark_paint_dirty(&mut self, node: NodeId) {
         self.nodes[node.index()].paint_dirty = true;
         self.paint_dirty = true;
@@ -148,12 +159,14 @@ impl Ui {
     /// Resolves one node's style. Returns whether its inherited text style changed.
     fn restyle(&mut self, id: NodeId, parent_text: Option<&TextStyle>) -> bool {
         let was_none = self.nodes[id.index()].style.layout.display == Display::None;
+        let size = self.metrics.with_untracked(|metrics| metrics.size_class);
         let node = &self.nodes[id.index()];
         let resolved = self.theme.get().resolve(
             parent_text,
             &node.all_classes(),
             &node.effective_inline_style(),
             node.interaction,
+            size,
             node.stylesheet.as_deref(),
         );
         let change = resolved.diff(&node.style);

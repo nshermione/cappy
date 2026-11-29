@@ -17,6 +17,7 @@ mod image_load;
 mod image_source;
 mod lifecycle;
 mod listener;
+mod metrics;
 mod paint;
 mod prop;
 mod reactive;
@@ -52,6 +53,7 @@ pub use event::{
 };
 pub use image_source::ImageSource;
 pub use listener::Listener;
+pub use metrics::{Metrics, Orientation, WindowMetrics, use_metrics};
 pub use paint::{
     ImagePlacement, ImagePrimitive, Primitive, QuadPrimitive, RenderFrame, ShadowPrimitive, Spin,
     TextPrimitive, VectorPrimitive, VideoPrimitive, image_placement, paint_bounds,

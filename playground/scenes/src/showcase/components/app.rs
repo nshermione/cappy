@@ -44,7 +44,7 @@ impl Component for App {
         element! {
             div(class = ThemeClass::App) {
                 Header()
-                div(class = Class::TabBar) {
+                div(class = Class::TabBar, key = "tab-bar") {
                     TabButton(selected = selected, tab = Tab::Counter, title = "Counter", key = "tab-counter")
                     TabButton(selected = selected, tab = Tab::Tiles, title = "Tiles", key = "tab-tiles")
                     TabButton(selected = selected, tab = Tab::Checklist, title = "Checklist", key = "tab-checklist")

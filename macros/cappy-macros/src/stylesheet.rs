@@ -66,6 +66,47 @@ enum BodyItem {
     Include(Ident),
     Property(Property),
     Pseudo(Pseudo),
+    Size(SizeBlock),
+}
+
+struct SizeBlock {
+    kind_name: Ident,
+    kind: SizeKind,
+    properties: Vec<Property>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SizeKind {
+    Compact,
+    Medium,
+    Expanded,
+}
+
+impl SizeKind {
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::Compact => "@compact",
+            Self::Medium => "@medium",
+            Self::Expanded => "@expanded",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Compact => "compact",
+            Self::Medium => "medium",
+            Self::Expanded => "expanded",
+        }
+    }
+
+    fn parse(name: &Ident) -> Option<Self> {
+        match name.to_string().as_str() {
+            "compact" => Some(Self::Compact),
+            "medium" => Some(Self::Medium),
+            "expanded" => Some(Self::Expanded),
+            _ => None,
+        }
+    }
 }
 
 /// A resolved rule: links keep included class names as real paths, then setters run in order.
@@ -145,6 +186,12 @@ impl syn::parse::Parse for Pseudo {
                         "hover, focus and active blocks only set properties",
                     ));
                 }
+                BodyItem::Size(nested) => {
+                    return Err(syn::Error::new(
+                        nested.kind_name.span(),
+                        "hover, focus and active blocks only set properties",
+                    ));
+                }
                 BodyItem::Property(property) => properties.push(property),
             }
         }
@@ -164,10 +211,16 @@ impl syn::parse::Parse for BodyItem {
         if input.peek(Token![@]) {
             input.parse::<Token![@]>()?;
             let keyword: Ident = input.parse()?;
-            if keyword != "include" {
-                return Err(syn::Error::new(keyword.span(), "expected `include`"));
+            if keyword == "include" {
+                return Ok(Self::Include(input.parse()?));
             }
-            return Ok(Self::Include(input.parse()?));
+            let Some(kind) = SizeKind::parse(&keyword) else {
+                return Err(syn::Error::new(
+                    keyword.span(),
+                    "expected `include`, `compact`, `medium` or `expanded`",
+                ));
+            };
+            return Ok(Self::Size(parse_size_block(keyword, kind, input)?));
         }
         let key = input.parse()?;
         input.parse::<Token![:]>()?;
@@ -176,6 +229,40 @@ impl syn::parse::Parse for BodyItem {
             value: input.parse()?,
         }))
     }
+}
+
+fn parse_size_block(
+    kind_name: Ident,
+    kind: SizeKind,
+    input: ParseStream<'_>,
+) -> syn::Result<SizeBlock> {
+    let items: Vec<BodyItem> = parse_braced(input)?;
+    let mut properties = Vec::new();
+    for item in items {
+        match item {
+            BodyItem::Property(property) => properties.push(property),
+            BodyItem::Include(name)
+            | BodyItem::Pseudo(Pseudo {
+                kind_name: name, ..
+            }) => {
+                return Err(syn::Error::new(
+                    name.span(),
+                    "compact, medium and expanded blocks only set properties",
+                ));
+            }
+            BodyItem::Size(nested) => {
+                return Err(syn::Error::new(
+                    nested.kind_name.span(),
+                    "compact, medium and expanded blocks only set properties",
+                ));
+            }
+        }
+    }
+    Ok(SizeBlock {
+        kind_name,
+        kind,
+        properties,
+    })
 }
 
 fn parse_braced<T: syn::parse::Parse>(input: ParseStream<'_>) -> syn::Result<Vec<T>> {
@@ -194,6 +281,7 @@ pub fn expand(input: &Input) -> syn::Result<TokenStream> {
         let selector = class_name(&class.name, &class.attributes)?;
         rules.push(emit_rule(&input.name, selector, &resolved));
         rules.extend(emit_pseudos(input, class, &resolved)?);
+        rules.extend(emit_sizes(input, class)?);
     }
 
     let visibility = &input.visibility;
@@ -315,7 +403,7 @@ fn resolve_class(
                 rule.properties.extend(nested.properties);
             }
             BodyItem::Property(property) => rule.properties.push(property.clone()),
-            BodyItem::Pseudo(_) => {}
+            BodyItem::Pseudo(_) | BodyItem::Size(_) => {}
         }
     }
     stack.pop();
@@ -349,6 +437,43 @@ fn emit_pseudos(input: &Input, class: &ClassDecl, base: &Rule) -> syn::Result<Ve
             &Rule {
                 links: base.links.clone(),
                 properties,
+            },
+        );
+        let enum_name = &input.name;
+        let link = &class.name;
+        rules.push(quote! {
+            let _ = #enum_name::#link;
+            #body
+        });
+    }
+    Ok(rules)
+}
+
+fn emit_sizes(input: &Input, class: &ClassDecl) -> syn::Result<Vec<TokenStream>> {
+    let mut seen = Vec::new();
+    let mut rules = Vec::new();
+    for item in &class.items {
+        let BodyItem::Size(size) = item else {
+            continue;
+        };
+        if seen.contains(&size.kind) {
+            return Err(syn::Error::new(
+                size.kind_name.span(),
+                format!("`@{}` is already defined", size.kind.label()),
+            ));
+        }
+        seen.push(size.kind);
+        let selector = format!(
+            "{}{}",
+            class_name(&class.name, &class.attributes)?,
+            size.kind.suffix()
+        );
+        let body = emit_rule(
+            &input.name,
+            selector,
+            &Rule {
+                links: Vec::new(),
+                properties: size.properties.clone(),
             },
         );
         let enum_name = &input.name;

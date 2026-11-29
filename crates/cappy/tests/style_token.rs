@@ -1,5 +1,5 @@
-use cappy::InteractionState;
 use cappy::prelude::*;
+use cappy::{InteractionState, SizeClass};
 
 #[style_token(f32)]
 enum Depth {
@@ -25,6 +25,7 @@ fn custom_token_patch_keeps_unset_slots_and_resolves() {
         &[],
         &StyleRefinement::default().radius(Depth::Far),
         InteractionState::default(),
+        SizeClass::default(),
         None,
     );
     assert_eq!(style.visual.corner_radius, cappy::Corners::all(20.0));

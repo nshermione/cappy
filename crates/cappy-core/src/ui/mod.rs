@@ -23,6 +23,7 @@ use crate::clipboard::{Clipboard, MemoryClipboard};
 use crate::element::IntoElement;
 use crate::event::{Modifiers, PointerButton};
 use crate::geometry::GeometryBoard;
+use crate::metrics::WindowMetrics;
 use crate::paint::{Primitive, RenderFrame};
 use crate::reactive::{BindingQueue, Signal};
 use crate::{Context, CursorIcon, Damage, DamageTracker, ThemeHandle};
@@ -134,6 +135,8 @@ pub struct Ui {
     theme: ThemeHandle,
     layout: LayoutTree<NodeId>,
     measurer: Box<dyn TextMeasurer>,
+    /// Logical size of this surface. [`crate::use_metrics`] reads it while this UI is current.
+    metrics: Signal<WindowMetrics>,
     viewport: Option<FrameInput>,
     damage: DamageTracker,
     display_list: Arc<Vec<Primitive>>,
@@ -206,7 +209,9 @@ impl Ui {
         let theme_signal = context.current_theme().as_signal();
         let initial_theme = theme_signal.get_untracked();
         let board = Rc::new(GeometryBoard::default());
-        // Mount evaluates bindings. They subscribe to geometry only while this board is current.
+        let metrics = Signal::create_rooted(WindowMetrics::default());
+        // Mount evaluates bindings. They subscribe to geometry and metrics only while this UI is current.
+        let _metrics_scope = runtime.enter_metrics(metrics);
         let _entered = runtime.enter_board(&board);
         let mut ui = Self {
             nodes: Vec::new(),
@@ -224,6 +229,7 @@ impl Ui {
             theme: initial_theme,
             layout: LayoutTree::new(),
             measurer: Box::new(ApproximateTextMeasurer::default()),
+            metrics,
             viewport: None,
             damage: DamageTracker::default(),
             display_list: Arc::new(Vec::new()),
@@ -323,6 +329,13 @@ impl Ui {
         self.theme_signal
     }
 
+    /// Logical size, orientation, and size class from the last [`Ui::update`].
+    ///
+    /// Zero until the first update. This read does not subscribe.
+    pub fn metrics(&self) -> WindowMetrics {
+        self.metrics.get_untracked()
+    }
+
     pub fn set_theme(&mut self, theme: Theme) {
         self.theme_signal.set(ThemeHandle::from(theme));
     }
@@ -383,6 +396,7 @@ impl Ui {
 
     /// [`Ui::update`] at `now`, so tests can step the clock without waiting.
     pub fn update_at(&mut self, input: FrameInput, now: Instant) -> UpdateOutcome {
+        let _metrics_scope = self.queue.runtime.enter_metrics(self.metrics);
         let _entered = self.queue.runtime.enter_board(&self.board);
         if self.video_fast_path(input, now) {
             self.updated_at = Some(now);
@@ -586,7 +600,17 @@ impl Ui {
             return;
         }
         self.damage.add_full();
-        if previous.map(|viewport| viewport.logical_size()) != Some(input.logical_size()) {
+        let logical = input.logical_size();
+        let next = WindowMetrics::from_logical(logical.width, logical.height);
+        let current = self.metrics.get_untracked();
+        if current != next {
+            let class_changed = current.size_class != next.size_class;
+            self.metrics.set(next);
+            if class_changed {
+                self.restyle_all();
+            }
+        }
+        if previous.map(|viewport| viewport.logical_size()) != Some(logical) {
             self.layout_dirty = true;
         }
     }
@@ -732,7 +756,10 @@ impl Context {
 impl Drop for Ui {
     fn drop(&mut self) {
         let primary = self.primary;
+        let _metrics_scope = self.queue.runtime.enter_metrics(self.metrics);
         self.dispose_tree();
+        drop(_metrics_scope);
+        self.metrics.dispose();
         self.queue.runtime.detach_ui(primary);
     }
 }

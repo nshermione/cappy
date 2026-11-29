@@ -113,8 +113,8 @@ mod tests {
     use cappy_macros::stylesheet;
 
     use crate::{
-        ClassName, Color, ColorToken, Edges, InteractionState, Space, StyleRefinement, Stylesheet,
-        Theme, Tokens,
+        ClassName, Color, ColorToken, Edges, FlexDirection, InteractionState, SizeClass, Space,
+        StyleRefinement, Stylesheet, Theme, Tokens,
     };
 
     stylesheet! {
@@ -140,6 +140,15 @@ mod tests {
                 padding: Space::Md,
                 :hover { background: ColorToken::SurfaceHover },
             }
+            Pane {
+                direction: FlexDirection::Row,
+                padding: Space::Lg,
+                @compact {
+                    direction: FlexDirection::Column,
+                    padding: Space::Sm,
+                },
+                @expanded { padding: Space::Xl },
+            }
         }
     }
 
@@ -148,7 +157,14 @@ mod tests {
     }
 
     fn paint(theme: &Theme, list: &str, state: InteractionState) -> (crate::Background, Color) {
-        let style = theme.resolve(None, &names(list), &StyleRefinement::default(), state, None);
+        let style = theme.resolve(
+            None,
+            &names(list),
+            &StyleRefinement::default(),
+            state,
+            SizeClass::default(),
+            None,
+        );
         (style.visual.background, style.text.color)
     }
 
@@ -191,6 +207,7 @@ mod tests {
                 focused: false,
                 disabled: false,
             },
+            SizeClass::default(),
             None,
         );
         let (pressed, pressed_text) = paint(
@@ -211,7 +228,32 @@ mod tests {
         );
         assert_eq!(pressed, colors.primary_active);
         assert_eq!(pressed_text, colors.text);
-        assert_eq!(Sample::ALL.len(), 5);
+        assert_eq!(Sample::ALL.len(), 6);
         assert_eq!(Sample::Tile.as_str(), "tile");
+    }
+
+    #[test]
+    fn size_class_blocks_layer_on_the_base_rule() {
+        let theme = Sample::apply(Theme::new("plain", Tokens::light()));
+        let spacing = &theme.tokens().spacing;
+        let resolve = |size| {
+            theme.resolve(
+                None,
+                &names("pane"),
+                &StyleRefinement::default(),
+                InteractionState::default(),
+                size,
+                None,
+            )
+        };
+        let compact = resolve(SizeClass::Compact);
+        assert_eq!(compact.layout.direction, FlexDirection::Column);
+        assert_eq!(compact.layout.padding, Edges::all(spacing.sm));
+        let medium = resolve(SizeClass::Medium);
+        assert_eq!(medium.layout.direction, FlexDirection::Row);
+        assert_eq!(medium.layout.padding, Edges::all(spacing.lg));
+        let expanded = resolve(SizeClass::Expanded);
+        assert_eq!(expanded.layout.direction, FlexDirection::Row);
+        assert_eq!(expanded.layout.padding, Edges::all(spacing.xl));
     }
 }

@@ -10,9 +10,11 @@ use crate::{
     ImeEvent, InputEvent, IntoElement, Key, KeyEvent, Modifiers, PointerButton, PointerPhase,
     Signal, Singleton, SingletonOf, Slot, SurfaceCommand, SurfaceOptions, canvas, div, for_each,
     fragment, if_else, input, list_window, on_before_mount, on_before_unmount, on_mounted,
-    on_unmounted, on_updated, show, slot, text, text_dyn, use_store,
+    on_unmounted, on_updated, show, slot, text, text_dyn, use_metrics, use_store,
 };
-use cappy_style::{Background, Color, Corners, FlexDirection, Overflow, StyleRefinement};
+use cappy_style::{
+    Background, Color, Corners, Edges, FlexDirection, Overflow, SizeClass, StyleRefinement,
+};
 
 const VIEWPORT: FrameInput = FrameInput {
     physical_width: 800,
@@ -5917,4 +5919,87 @@ fn a_canvas_receives_the_gap_between_updates() {
         start + Duration::from_millis(16) + Duration::from_secs(2),
     );
     assert_eq!(seen.get(), Duration::ZERO);
+}
+
+fn sized(width: u32, height: u32) -> FrameInput {
+    FrameInput::new(width, height, 1.0)
+}
+
+#[test]
+fn size_class_restyles_the_mounted_node() {
+    let _cx = context();
+    let mut theme = Theme::light();
+    theme.set_class(
+        "pane",
+        StyleRefinement::default()
+            .direction(FlexDirection::Row)
+            .padding(16),
+    );
+    theme.set_class(
+        "pane@compact",
+        StyleRefinement::default()
+            .direction(FlexDirection::Column)
+            .padding(4),
+    );
+    theme.set_class("pane@medium", StyleRefinement::default().padding(8));
+    theme.set_class("pane@expanded", StyleRefinement::default().padding(24));
+    let mut ui = Ui::new(div().class("pane").key("pane"), theme);
+    ui.update(sized(960, 640));
+    let pane = ui.find_by_key("pane").unwrap();
+    let style = ui.node_style(pane).unwrap();
+    assert_eq!(style.layout.direction, FlexDirection::Row);
+    assert_eq!(style.layout.padding, Edges::all(24.0));
+    assert_eq!(ui.metrics().size_class, SizeClass::Expanded);
+    assert_eq!(ui.metrics().orientation, crate::Orientation::Landscape);
+
+    ui.update(sized(480, 800));
+    assert_eq!(ui.find_by_key("pane"), Some(pane));
+    let style = ui.node_style(pane).unwrap();
+    assert_eq!(style.layout.direction, FlexDirection::Column);
+    assert_eq!(style.layout.padding, Edges::all(4.0));
+    assert_eq!(ui.metrics().size_class, SizeClass::Compact);
+    assert_eq!(ui.metrics().orientation, crate::Orientation::Portrait);
+
+    ui.update(sized(700, 500));
+    assert_eq!(ui.find_by_key("pane"), Some(pane));
+    let style = ui.node_style(pane).unwrap();
+    assert_eq!(style.layout.direction, FlexDirection::Row);
+    assert_eq!(style.layout.padding, Edges::all(8.0));
+    assert_eq!(ui.metrics().size_class, SizeClass::Medium);
+
+    ui.update(sized(720, 500));
+    assert_eq!(ui.find_by_key("pane"), Some(pane));
+    assert_eq!(ui.node_style(pane).unwrap().layout.padding, Edges::all(8.0));
+}
+
+#[test]
+fn metrics_if_else_swaps_only_when_the_class_changes() {
+    #[derive(Clone)]
+    struct Probe;
+
+    impl Component for Probe {
+        fn setup(&self) -> Element {
+            let metrics = use_metrics();
+            if_else(
+                move || metrics.size_class() == SizeClass::Compact,
+                || text("compact").key("mode"),
+                || text("wide").key("mode"),
+            )
+        }
+    }
+
+    let _cx = context();
+    let mut ui = Ui::new(Probe, Theme::light());
+    ui.update(sized(960, 640));
+    let wide = ui.find_by_key("mode").unwrap();
+    assert_eq!(ui.node_text(wide), Some("wide"));
+
+    ui.update(sized(700, 640));
+    assert_eq!(ui.find_by_key("mode"), Some(wide));
+    assert_eq!(ui.node_text(wide), Some("wide"));
+
+    ui.update(sized(480, 800));
+    let compact = ui.find_by_key("mode").unwrap();
+    assert_ne!(compact, wide);
+    assert_eq!(ui.node_text(compact), Some("compact"));
 }

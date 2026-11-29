@@ -1,4 +1,4 @@
-use cappy::{Application, Background, Color, Damage, Primitive};
+use cappy::{Application, Background, Color, Damage, FlexDirection, FrameInput, Primitive};
 use cappy_testing::TestUi;
 use playground_scenes::showcase;
 
@@ -509,6 +509,29 @@ fn the_canvas_tab_redraws_its_stage_and_stops_when_left() {
             .frame_deadline(std::time::Instant::now())
             .is_none()
     );
+}
+
+#[test]
+fn resizing_across_a_size_class_restyles_the_tab_bar() {
+    let mut harness = harness();
+    let tab_bar = harness.node("tab-bar");
+    let style = harness.ui().node_style(tab_bar).unwrap();
+    assert_eq!(style.layout.direction, FlexDirection::Row);
+    assert_eq!(style.layout.gap, harness.ui().theme().tokens().spacing.sm);
+
+    harness.resize(FrameInput::new(480, 800, 1.0));
+    harness.update();
+    assert_eq!(harness.node("tab-bar"), tab_bar);
+    let style = harness.ui().node_style(tab_bar).unwrap();
+    assert_eq!(style.layout.direction, FlexDirection::Column);
+    assert_eq!(style.layout.gap, harness.ui().theme().tokens().spacing.sm);
+
+    harness.resize(FrameInput::new(960, 640, 1.0));
+    harness.update();
+    assert_eq!(harness.node("tab-bar"), tab_bar);
+    let style = harness.ui().node_style(tab_bar).unwrap();
+    assert_eq!(style.layout.direction, FlexDirection::Row);
+    assert_eq!(style.layout.gap, harness.ui().theme().tokens().spacing.lg);
 }
 
 fn orb_center(harness: &TestUi) -> (f32, f32) {

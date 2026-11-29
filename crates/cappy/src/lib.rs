@@ -61,13 +61,14 @@ pub mod prelude {
     pub use cappy_core::{
         Align, Application, Color, ColorToken, Component, Context, CursorIcon, Display, Dynamic,
         Element, FlexDirection, FocusScope, FontSize, FontWeight, FrameInput, ImageClip,
-        ImageDecodeError, ImagePixels, ImageSource, IntoElement, IntoReactive, Justify, ObjectFit,
-        Overflow, PointerEvents, Position, Radius, Reactive, Signal, Slot, Space, StyleRefinement,
-        Stylesheet, SurfaceId, SurfaceOptions, TextAlign, Theme, ThemeCatalog, ThemeHandle, Themes,
-        Ui, UpdateOutcome, VideoSource, YuvPlanes, asset_path, canvas, div, for_each, fragment,
-        hex, if_else, image, input, linear, list_window, on, on_before_mount, on_before_unmount,
-        on_mounted, on_unmounted, on_updated, percent, reactive, shadow, show, slot, text,
-        text_dyn, use_local_store, use_store, video,
+        ImageDecodeError, ImagePixels, ImageSource, IntoElement, IntoReactive, Justify, Metrics,
+        ObjectFit, Orientation, Overflow, PointerEvents, Position, Radius, Reactive, Signal,
+        SizeClass, Slot, Space, StyleRefinement, Stylesheet, SurfaceId, SurfaceOptions, TextAlign,
+        Theme, ThemeCatalog, ThemeHandle, Themes, Ui, UpdateOutcome, VideoSource, WindowMetrics,
+        YuvPlanes, asset_path, canvas, div, for_each, fragment, hex, if_else, image, input, linear,
+        list_window, on, on_before_mount, on_before_unmount, on_mounted, on_unmounted, on_updated,
+        percent, reactive, shadow, show, slot, text, text_dyn, use_local_store, use_metrics,
+        use_store, video,
     };
     pub use cappy_core::{Anim, AnimHandle, Canvas, CanvasFrame, CanvasTick, Ease, Motion, Repeat};
     pub use cappy_dsl::{element, style};

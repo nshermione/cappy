@@ -49,6 +49,11 @@ stylesheet! {
             direction: FlexDirection::Row,
             align: Align::Center,
             gap: Space::Sm,
+            @compact {
+                direction: FlexDirection::Column,
+                align: Align::Stretch,
+            },
+            @expanded { gap: Space::Lg },
         }
         TabActive {
             background: ColorToken::Primary,

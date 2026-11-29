@@ -215,6 +215,8 @@ pub fn style_token(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// `:focus`, `:active` and `:disabled` inside a class are extra rules for that class, not extra
 /// variants. Each one starts
 /// from that class's own properties, and a property in the block overwrites one from the base.
+/// `@compact`, `@medium` and `@expanded` are the same kind of extra rule, but they store only the
+/// properties written in the block. The matching size class layers those on after interaction.
 /// The macro generates `as_str`, `ALL`, `sheet` and `apply`. `sheet` and `apply` call
 /// `Stylesheet`, `StyleRefinement` and `Theme`, which must be in scope.
 ///
@@ -224,6 +226,7 @@ pub fn style_token(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///         Header {
 ///             direction: FlexDirection::Row,
 ///             :hover { background: ColorToken::SurfaceHover },
+///             @compact { direction: FlexDirection::Column },
 ///         }
 ///         HeaderMuted {
 ///             @include Header,

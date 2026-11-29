@@ -259,6 +259,17 @@ impl Drop for BoardGuard {
     }
 }
 
+/// Pops the metrics signal [`Runtime::enter_metrics`] pushed, including when the update panics.
+pub(crate) struct MetricsGuard {
+    runtime: Rc<Runtime>,
+}
+
+impl Drop for MetricsGuard {
+    fn drop(&mut self) {
+        self.runtime.metrics_stack.borrow_mut().pop();
+    }
+}
+
 /// One [`crate::Context::animate`] closure, waiting for the runtime's [`crate::Ui`] to drain it.
 pub(crate) type MotionJob = Box<dyn FnOnce(&mut crate::ui::Ui)>;
 
@@ -294,6 +305,8 @@ pub(crate) struct Runtime {
     pub(crate) fullscreen_request: Cell<Option<bool>>,
     /// Geometry boards of the UIs whose update or event handler is running. The last one is current.
     geometry_boards: RefCell<Vec<Rc<GeometryBoard>>>,
+    /// Metrics signals of the UIs whose update, event, or mount is running. The last one is current.
+    metrics_stack: RefCell<Vec<Signal<crate::metrics::WindowMetrics>>>,
     /// Board of the first UI. Writes from outside an update land here.
     primary_board: RefCell<Option<Weak<GeometryBoard>>>,
 }
@@ -333,6 +346,21 @@ impl Runtime {
 
     pub(crate) fn current_board(&self) -> Option<Rc<GeometryBoard>> {
         self.geometry_boards.borrow().last().cloned()
+    }
+
+    /// Makes `metrics` the value [`crate::use_metrics`] reads. The guard pops it, including on panic.
+    pub(crate) fn enter_metrics(
+        self: &Rc<Self>,
+        metrics: Signal<crate::metrics::WindowMetrics>,
+    ) -> MetricsGuard {
+        self.metrics_stack.borrow_mut().push(metrics);
+        MetricsGuard {
+            runtime: Rc::clone(self),
+        }
+    }
+
+    pub(crate) fn current_metrics(&self) -> Option<Signal<crate::metrics::WindowMetrics>> {
+        self.metrics_stack.borrow().last().copied()
     }
 
     pub(crate) fn set_primary_board(&self, board: &Rc<GeometryBoard>) {
@@ -1150,6 +1178,15 @@ impl crate::Context {
         T::create()
     }
 
+    /// The metrics of the [`crate::Ui`] that is setting up, updating, or handling an event.
+    ///
+    /// # Panics
+    /// Panics when no [`crate::Ui`] is current.
+    pub fn use_metrics(&self) -> crate::Metrics {
+        let _ = self;
+        crate::metrics::use_metrics()
+    }
+
     /// Replaces the themes this context can [`apply_theme`](Self::apply_theme).
     ///
     /// The first call selects the first theme. A later call keeps the active theme when its
@@ -1691,7 +1728,8 @@ mod tests {
             let ui = Ui::new(div(), Theme::light());
             let theme = ui.theme_signal();
             assert!(signal_is_alive(&theme));
-            assert_eq!(live_signal_count(&runtime()), before + 2);
+            // Theme catalog, active theme, and this UI's metrics signal.
+            assert_eq!(live_signal_count(&runtime()), before + 3);
             theme
         };
         assert!(signal_is_alive(&theme));

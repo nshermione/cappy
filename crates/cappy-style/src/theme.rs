@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use crate::{PatchList, Style, StyleRefinement, StyleToken, TextStyle, Tokens};
+use crate::{PatchList, SizeClass, Style, StyleRefinement, StyleToken, TextStyle, Tokens};
 
 /// Name of a style class, e.g. `"card"` or `"btn-primary"`.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -56,12 +56,18 @@ enum ClassVariant {
     Focus,
     Active,
     Disabled,
+    Compact,
+    Medium,
+    Expanded,
 }
 
 const HOVER_SUFFIX: &str = ":hover";
 const FOCUS_SUFFIX: &str = ":focus";
 const ACTIVE_SUFFIX: &str = ":active";
 const DISABLED_SUFFIX: &str = ":disabled";
+const COMPACT_SUFFIX: &str = "@compact";
+const MEDIUM_SUFFIX: &str = "@medium";
+const EXPANDED_SUFFIX: &str = "@expanded";
 
 impl ClassVariant {
     fn split(selector: &str) -> (&str, Self) {
@@ -73,6 +79,12 @@ impl ClassVariant {
             (name, Self::Active)
         } else if let Some(name) = selector.strip_suffix(DISABLED_SUFFIX) {
             (name, Self::Disabled)
+        } else if let Some(name) = selector.strip_suffix(COMPACT_SUFFIX) {
+            (name, Self::Compact)
+        } else if let Some(name) = selector.strip_suffix(MEDIUM_SUFFIX) {
+            (name, Self::Medium)
+        } else if let Some(name) = selector.strip_suffix(EXPANDED_SUFFIX) {
+            (name, Self::Expanded)
         } else {
             (selector, Self::Base)
         }
@@ -86,6 +98,9 @@ struct ClassRule {
     focus: Option<StyleRefinement>,
     active: Option<StyleRefinement>,
     disabled: Option<StyleRefinement>,
+    compact: Option<StyleRefinement>,
+    medium: Option<StyleRefinement>,
+    expanded: Option<StyleRefinement>,
 }
 
 impl ClassRule {
@@ -96,11 +111,23 @@ impl ClassRule {
             ClassVariant::Focus => &mut self.focus,
             ClassVariant::Active => &mut self.active,
             ClassVariant::Disabled => &mut self.disabled,
+            ClassVariant::Compact => &mut self.compact,
+            ClassVariant::Medium => &mut self.medium,
+            ClassVariant::Expanded => &mut self.expanded,
+        }
+    }
+
+    fn size_variant(&self, size: SizeClass) -> &Option<StyleRefinement> {
+        match size {
+            SizeClass::Compact => &self.compact,
+            SizeClass::Medium => &self.medium,
+            SizeClass::Expanded => &self.expanded,
         }
     }
 }
 
-/// Named classes with `:hover`, `:focus`, `:active` and `:disabled` variants. A [`Theme`] shares one of these with every
+/// Named classes with `:hover`, `:focus`, `:active`, `:disabled`, and `@compact` / `@medium` /
+/// `@expanded` variants. A [`Theme`] shares one of these with every
 /// node. A component may carry its own. That sheet is stamped onto the rendered tree. A class it
 /// does not define falls through to the theme.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -109,7 +136,8 @@ pub struct Stylesheet {
 }
 
 impl Stylesheet {
-    /// Defines or replaces a class. `selector` may end in `:hover`, `:focus`, `:active` or `:disabled`.
+    /// Defines or replaces a class. `selector` may end in `:hover`, `:focus`, `:active`,
+    /// `:disabled`, `@compact`, `@medium`, or `@expanded`.
     pub fn set_class(&mut self, selector: impl AsRef<str>, refinement: StyleRefinement) {
         let (name, variant) = ClassVariant::split(selector.as_ref());
         *self
@@ -147,6 +175,15 @@ impl Stylesheet {
             }
             if rule.disabled.is_some() {
                 slot.disabled = rule.disabled.clone();
+            }
+            if rule.compact.is_some() {
+                slot.compact = rule.compact.clone();
+            }
+            if rule.medium.is_some() {
+                slot.medium = rule.medium.clone();
+            }
+            if rule.expanded.is_some() {
+                slot.expanded = rule.expanded.clone();
             }
         }
     }
@@ -189,7 +226,8 @@ impl Theme {
         self.name = name.into();
     }
 
-    /// Defines or replaces a class. `selector` may end in `:hover`, `:focus`, `:active` or `:disabled`.
+    /// Defines or replaces a class. `selector` may end in `:hover`, `:focus`, `:active`,
+    /// `:disabled`, `@compact`, `@medium`, or `@expanded`.
     pub fn set_class(&mut self, selector: impl AsRef<str>, refinement: StyleRefinement) {
         self.classes.set_class(selector, refinement);
     }
@@ -237,8 +275,14 @@ impl Theme {
     ///
     /// Layers, lowest first: text inherited from `parent_text` (or the theme defaults for the
     /// root), each class in order, each class's `:disabled` variant when the node is disabled,
-    /// otherwise `:hover`, then `:focus`, then `:active` when the state matches, then `inline`.
-    /// A name present in `local` uses that sheet's rule, including its interaction variants.
+    /// otherwise `:hover`, then `:focus`, then `:active` when the state matches, then the
+    /// `@compact`, `@medium`, or `@expanded` variant for `size`, then `inline`.
+    ///
+    /// The size-class layer is only the properties written in that block. It is applied after
+    /// interaction, so a padding change in `@compact` stays in place while `:hover` changes the
+    /// background. A property set in both uses the size-class value. `inline` still wins.
+    ///
+    /// A name present in `local` uses that sheet's rule, including its variants.
     /// Names `local` does not define fall through
     /// to the theme.
     /// `local` is the sheet of this node only; child nodes do not receive it.
@@ -248,6 +292,7 @@ impl Theme {
         classes: &[ClassName],
         inline: &StyleRefinement,
         state: InteractionState,
+        size: SizeClass,
         local: Option<&Stylesheet>,
     ) -> Style {
         let inherited = parent_text
@@ -292,6 +337,9 @@ impl Theme {
                 }
             }
         }
+        for rule in &rules {
+            apply(&mut style, rule.size_variant(size));
+        }
         inline.apply_to(&mut style, &self.tokens);
         style
     }
@@ -300,7 +348,7 @@ impl Theme {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Color, Edges};
+    use crate::{Color, Edges, SizeClass};
 
     fn classes(list: &str) -> Vec<ClassName> {
         ClassName::parse_list(list)
@@ -323,6 +371,7 @@ mod tests {
             &classes("btn btn-primary"),
             &StyleRefinement::default(),
             InteractionState::default(),
+            SizeClass::default(),
             None,
         );
         assert_eq!(style.visual.background, theme.tokens().colors.primary);
@@ -345,6 +394,7 @@ mod tests {
                         focused: false,
                         disabled: false,
                     },
+                    SizeClass::default(),
                     None,
                 )
                 .visual
@@ -365,6 +415,7 @@ mod tests {
                 .padding(2)
                 .background(Color::BLACK),
             InteractionState::default(),
+            SizeClass::default(),
             None,
         );
         assert_eq!(style.layout.padding, Edges::all(2.0));
@@ -379,6 +430,7 @@ mod tests {
             &classes("card title"),
             &StyleRefinement::default(),
             InteractionState::default(),
+            SizeClass::default(),
             None,
         );
         let child = theme.resolve(
@@ -386,6 +438,7 @@ mod tests {
             &[],
             &StyleRefinement::default(),
             InteractionState::default(),
+            SizeClass::default(),
             None,
         );
         assert_eq!(child.text, parent.text);
@@ -401,6 +454,7 @@ mod tests {
                 &classes("card"),
                 &StyleRefinement::default(),
                 InteractionState::default(),
+                SizeClass::default(),
                 None,
             )
         };
@@ -425,6 +479,7 @@ mod tests {
                 focused: false,
                 disabled: false,
             },
+            SizeClass::default(),
             Some(&local),
         );
         assert_eq!(style.visual.background, Color::BLACK);
@@ -439,9 +494,64 @@ mod tests {
             &classes("does-not-exist"),
             &StyleRefinement::default(),
             InteractionState::default(),
+            SizeClass::default(),
             None,
         );
         assert_eq!(style.visual.background, Color::TRANSPARENT);
         assert!(!theme.has_class("does-not-exist"));
+    }
+
+    #[test]
+    fn size_class_keeps_a_padding_change_while_hover_changes_color() {
+        let theme = Theme::light()
+            .with_class(
+                "box",
+                StyleRefinement::default()
+                    .padding(10)
+                    .background(Color::BLACK),
+            )
+            .with_class(
+                "box:hover",
+                StyleRefinement::default()
+                    .padding(10)
+                    .background(Color::WHITE),
+            )
+            .with_class("box@compact", StyleRefinement::default().padding(2));
+        let hovered = InteractionState {
+            hovered: true,
+            pressed: false,
+            focused: false,
+            disabled: false,
+        };
+        let compact = theme.resolve(
+            None,
+            &classes("box"),
+            &StyleRefinement::default(),
+            hovered,
+            SizeClass::Compact,
+            None,
+        );
+        assert_eq!(compact.layout.padding, Edges::all(2.0));
+        assert_eq!(compact.visual.background, Color::WHITE);
+        let expanded = theme.resolve(
+            None,
+            &classes("box"),
+            &StyleRefinement::default(),
+            hovered,
+            SizeClass::Expanded,
+            None,
+        );
+        assert_eq!(expanded.layout.padding, Edges::all(10.0));
+        assert_eq!(expanded.visual.background, Color::WHITE);
+        let medium = theme.resolve(
+            None,
+            &classes("box"),
+            &StyleRefinement::default(),
+            InteractionState::default(),
+            SizeClass::Medium,
+            None,
+        );
+        assert_eq!(medium.layout.padding, Edges::all(10.0));
+        assert_eq!(medium.visual.background, Color::BLACK);
     }
 }
