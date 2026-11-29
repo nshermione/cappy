@@ -273,7 +273,82 @@ fn ticks(at: Duration, num: i32, den: i32) -> i64 {
 }
 
 fn fetch(path: &Path) -> Result<Vec<u8>, String> {
+    #[cfg(test)]
+    fetch_gate::wait(path);
     crate::locator::read_bytes(path)
+}
+
+/// Blocks [`fetch`] for one path so a test can seek while that segment has no bytes.
+#[cfg(test)]
+mod fetch_gate {
+    use std::collections::HashSet;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Condvar, Mutex, OnceLock};
+
+    struct Gate {
+        held: HashSet<PathBuf>,
+        waiting: HashSet<PathBuf>,
+    }
+
+    fn gate() -> &'static (Mutex<Gate>, Condvar) {
+        static GATE: OnceLock<(Mutex<Gate>, Condvar)> = OnceLock::new();
+        GATE.get_or_init(|| {
+            (
+                Mutex::new(Gate {
+                    held: HashSet::new(),
+                    waiting: HashSet::new(),
+                }),
+                Condvar::new(),
+            )
+        })
+    }
+
+    fn key(path: &Path) -> PathBuf {
+        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    }
+
+    pub(crate) fn hold(path: &Path) {
+        gate().0.lock().expect("fetch").held.insert(key(path));
+    }
+
+    pub(crate) fn release(path: &Path) {
+        let (lock, wake) = gate();
+        lock.lock().expect("fetch").held.remove(&key(path));
+        wake.notify_all();
+    }
+
+    pub(crate) fn is_waiting(path: &Path) -> bool {
+        gate().0.lock().expect("fetch").waiting.contains(&key(path))
+    }
+
+    pub(crate) fn wait(path: &Path) {
+        let path = key(path);
+        let (lock, wake) = gate();
+        let mut gate = lock.lock().expect("fetch");
+        if !gate.held.contains(&path) {
+            return;
+        }
+        gate.waiting.insert(path.clone());
+        while gate.held.contains(&path) {
+            gate = wake.wait(gate).expect("fetch");
+        }
+        gate.waiting.remove(&path);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn hold_fetch(path: &Path) {
+    fetch_gate::hold(path);
+}
+
+#[cfg(test)]
+pub(crate) fn release_fetch(path: &Path) {
+    fetch_gate::release(path);
+}
+
+#[cfg(test)]
+pub(crate) fn fetch_is_waiting(path: &Path) -> bool {
+    fetch_gate::is_waiting(path)
 }
 
 fn next_segment_file() -> u64 {

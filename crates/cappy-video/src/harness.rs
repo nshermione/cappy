@@ -111,20 +111,22 @@ impl Playback {
         self.collect(total, step, false)
     }
 
+    /// `timeout` is wall time. A virtual clock would give up before a busy decoder published a frame.
     pub(crate) fn run_until(
         &mut self,
         step: Duration,
         timeout: Duration,
         mut ready: impl FnMut(&Sample) -> bool,
     ) -> Sample {
-        let started = self.now;
+        let started = Instant::now();
         let mut last = self.step(step);
         while !ready(&last) {
             assert!(
-                self.now.saturating_duration_since(started) < timeout,
+                started.elapsed() < timeout,
                 "timed out at {}",
                 describe(&last)
             );
+            std::thread::sleep(Duration::from_millis(2));
             last = self.step(step);
         }
         last
@@ -230,7 +232,7 @@ pub(crate) fn clocks_together(sample: &Sample, limit: Duration) {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::rc::Rc;
     use std::time::Instant;
 
@@ -538,6 +540,217 @@ mod tests {
             }
             previous = Some(*pts);
         }
+    }
+
+    /// The segment never arrives, then the viewer seeks, then the bytes do.
+    /// The clock stays on the last seek until a picture exists, and both run at the source rate after.
+    #[test]
+    fn a_stalled_fetch_and_several_seeks_still_play_at_the_source_rate() {
+        let bunny = bunny_path();
+        let mut hold = FetchHold::arm(&bunny);
+        let playlist = TempPlaylist::write(&bunny);
+        let mut play = Playback::open(&playlist.path).expect("playlist");
+        wait_until_fetch_stalls(&bunny);
+
+        play.seek(Duration::from_secs(1));
+        let _ = step_host_for(&mut play, Duration::from_millis(80));
+        play.seek(Duration::from_secs(3));
+        let _ = step_host_for(&mut play, Duration::from_millis(80));
+        play.seek(Duration::from_secs(2));
+        let stalled = step_host_for(&mut play, Duration::from_millis(400));
+        let target = Duration::from_secs(2);
+        for sample in &stalled {
+            assert_eq!(
+                sample.generation,
+                0,
+                "a picture arrived with no bytes {}",
+                describe(sample)
+            );
+            assert!(
+                sample.picture.is_none(),
+                "a timestamp arrived with no bytes {}",
+                describe(sample)
+            );
+            assert!(
+                apart(sample.presented, target) <= LIMIT,
+                "clock left the last seek {}",
+                describe(sample)
+            );
+        }
+
+        hold.release();
+        let wall = Instant::now();
+        let mut landed = play.step(STEP);
+        while landed.picture.is_none_or(|pts| apart(pts, target) > LIMIT) {
+            assert!(
+                wall.elapsed() < Duration::from_secs(8),
+                "picture did not reach the seek {}",
+                describe(&landed)
+            );
+            // The first frame can sit just before the seek, and two queued frames stop the decoder.
+            if play
+                .session
+                .latest_pts()
+                .is_some_and(|pts| pts + LIMIT >= target)
+            {
+                landed = play.step(STEP);
+            } else {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        label_on_picture(&landed, LIMIT);
+
+        let resumed_at = landed.presented;
+        let mut seen = Vec::new();
+        let mut virtual_time = Duration::ZERO;
+        let mut origin = None;
+        let mut heard = false;
+        let mut last = landed;
+        let wall = Instant::now();
+        while virtual_time < Duration::from_secs(4) {
+            assert!(
+                wall.elapsed() < Duration::from_secs(10),
+                "fps run stalled {}",
+                describe(&last)
+            );
+            // Pulling audio with no newer frame lets the sample clock leave the picture.
+            if !decoded_past(&play, last.presented) {
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
+            }
+            let before = play.now;
+            last = play.step_host();
+            virtual_time += play.now.saturating_duration_since(before);
+            if last.picture.is_some() && last.audio.is_some() {
+                clocks_together(&last, LIMIT);
+                heard = true;
+            } else if last.picture.is_some() {
+                label_on_picture(&last, LIMIT);
+            }
+            let Some(picture) = last.picture else {
+                continue;
+            };
+            let start = *origin.get_or_insert(picture);
+            seen.push(picture);
+            if picture.saturating_sub(start) >= Duration::from_millis(800) && seen.len() > 4 {
+                break;
+            }
+        }
+        let (fps, span) = painted_rate(&seen);
+        assert!(
+            span >= Duration::from_millis(800),
+            "picture only ran {span:?} at {fps:.1} fps"
+        );
+        assert!(fps >= 20.0, "window painted {fps:.1} fps across {span:?}");
+        let mut previous = None;
+        for pts in &seen {
+            if let Some(before) = previous
+                && *pts != before
+            {
+                assert!(
+                    *pts > before,
+                    "picture went back from {before:?} to {pts:?}"
+                );
+                let gap = pts.saturating_sub(before);
+                assert!(
+                    gap <= Duration::from_millis(50),
+                    "picture jumped {gap:?} while painting {fps:.1} fps"
+                );
+            }
+            previous = Some(*pts);
+        }
+        assert!(
+            heard,
+            "sound did not return after the fetch {}",
+            describe(&last)
+        );
+        assert!(
+            last.presented.saturating_sub(resumed_at) >= Duration::from_millis(500),
+            "clock stayed on the seek {}",
+            describe(&last)
+        );
+    }
+
+    fn bunny_path() -> PathBuf {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../playground/scenes/assets/big_buck_bunny.mp4");
+        std::fs::canonicalize(&path).expect("bunny")
+    }
+
+    /// Keeps one segment from returning bytes until the test lets it go.
+    struct FetchHold {
+        path: Option<PathBuf>,
+    }
+
+    impl FetchHold {
+        fn arm(path: &Path) -> Self {
+            crate::segment::hold_fetch(path);
+            Self {
+                path: Some(path.to_path_buf()),
+            }
+        }
+
+        fn release(&mut self) {
+            if let Some(path) = self.path.take() {
+                crate::segment::release_fetch(&path);
+            }
+        }
+    }
+
+    impl Drop for FetchHold {
+        fn drop(&mut self) {
+            self.release();
+        }
+    }
+
+    struct TempPlaylist {
+        path: PathBuf,
+    }
+
+    impl TempPlaylist {
+        fn write(segment: &Path) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("cappy-stall-{}.m3u8", std::process::id()));
+            let body = format!(
+                "#EXTM3U\n#EXT-X-TARGETDURATION:30\n#EXTINF:30,\n{}\n#EXT-X-ENDLIST\n",
+                segment.display()
+            );
+            std::fs::write(&path, body).expect("playlist");
+            Self { path }
+        }
+    }
+
+    impl Drop for TempPlaylist {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+
+    fn wait_until_fetch_stalls(path: &Path) {
+        let wall = Instant::now();
+        while !crate::segment::fetch_is_waiting(path) {
+            assert!(
+                wall.elapsed() < Duration::from_secs(3),
+                "the segment fetch did not stall"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// `at` is the clock. A decoded frame still ahead of it is safe to play.
+    fn decoded_past(play: &Playback, at: Duration) -> bool {
+        play.session.latest_pts().is_some_and(|pts| pts > at)
+    }
+
+    fn step_host_for(play: &mut Playback, total: Duration) -> Vec<Sample> {
+        let mut frames = Vec::new();
+        let mut done = Duration::ZERO;
+        while done < total {
+            let before = play.now;
+            frames.push(play.step_host());
+            done += play.now.saturating_duration_since(before);
+        }
+        frames
     }
 
     /// Picture time and sample time used to walk apart.

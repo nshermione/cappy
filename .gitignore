@@ -5,3 +5,4 @@
 *.snap.new
 **/snapshots/*.actual.png
 *.log
+.DS_Store
