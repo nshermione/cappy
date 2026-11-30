@@ -23,7 +23,10 @@ impl Component for TabButton {
                 class = ThemeClass::Btn,
                 :class = class_when(selected.get() == tab, Class::TabActive),
                 on_click = move |_| {
-                    selected.set(tab);
+                    if selected.get() != tab {
+                        clear_segment_cache_on_tab_change();
+                        selected.set(tab);
+                    }
                     start_motion_loops(tab);
                 },
             ) {
@@ -31,6 +34,11 @@ impl Component for TabButton {
             }
         }
     }
+}
+
+fn clear_segment_cache_on_tab_change() {
+    #[cfg(feature = "video")]
+    cappy_video::clear_segment_cache();
 }
 
 fn start_motion_loops(tab: Tab) {

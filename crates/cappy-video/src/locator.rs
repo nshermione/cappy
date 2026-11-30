@@ -98,6 +98,19 @@ fn begin_fetch(locator: &str) -> Arc<Flight> {
     flight
 }
 
+/// Drops every remembered segment download.
+///
+/// A request already in flight still finishes for whoever is waiting on it. The bytes are not
+/// put back into the cache when that request ends.
+pub fn clear_segment_cache() {
+    discard_segments(&mut cache().lock().expect("segment"));
+}
+
+fn discard_segments(cache: &mut Cache) {
+    cache.flights.clear();
+    cache.order.clear();
+}
+
 /// Finished segments are remembered so play and preview share one download.
 /// A download still in flight is never dropped to make room.
 fn trim_ready(cache: &mut Cache) {
@@ -290,6 +303,28 @@ mod tests {
         assert_eq!(right_bytes, b"segment");
         assert_eq!(left_took, Duration::from_secs(6));
         assert_eq!(right_took, Duration::from_secs(6));
+    }
+
+    #[test]
+    fn clear_segment_cache_forgets_a_finished_download() {
+        let flight = Arc::new(Flight {
+            state: Mutex::new(FetchState::Ready(
+                Ok(Arc::<[u8]>::from(&b"segment"[..])),
+                Duration::from_secs(1),
+            )),
+            done: Condvar::new(),
+        });
+        let mut kept = Cache {
+            flights: HashMap::new(),
+            order: VecDeque::new(),
+        };
+        kept.flights
+            .insert("https://example.test/seg.ts".to_owned(), flight);
+        kept.order
+            .push_back("https://example.test/seg.ts".to_owned());
+        discard_segments(&mut kept);
+        assert!(kept.flights.is_empty());
+        assert!(kept.order.is_empty());
     }
 
     #[test]

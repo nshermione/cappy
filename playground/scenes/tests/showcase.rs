@@ -145,6 +145,100 @@ fn checklist_rows_extend_past_the_scrollport() {
 }
 
 #[test]
+fn tab_cards_scroll_when_their_content_is_taller() {
+    let mut harness = harness();
+    let card = harness
+        .ui()
+        .node_parent(harness.node("count"))
+        .expect("counter card");
+    assert!(
+        harness
+            .ui()
+            .node_style(card)
+            .expect("card style")
+            .layout
+            .overflow_y
+            .scrolls(),
+        "the tab card should scroll"
+    );
+
+    harness.resize(FrameInput::new(960, 360, 1.0));
+    harness.update();
+    let card_box = harness.ui().node_rect(card).expect("card rect");
+    let field = harness.rect("name");
+    assert!(
+        card_box.bottom() <= 360.0,
+        "the card should stay inside the window, got {card_box:?}"
+    );
+    assert!(
+        field.bottom() > card_box.bottom(),
+        "the field should extend past the card, field {field:?} card {card_box:?}"
+    );
+
+    let before = field.y;
+    harness.move_pointer(cappy::Point::new(card_box.x + 24.0, card_box.y + 24.0));
+    harness.ui_mut().handle_event(cappy::InputEvent::Wheel {
+        delta: cappy::Point::new(0.0, -240.0),
+    });
+    for _ in 0..12 {
+        std::thread::sleep(std::time::Duration::from_millis(16));
+        harness.update();
+    }
+    assert!(
+        harness.rect("name").y < before - 8.0,
+        "wheeling the card should move its content"
+    );
+}
+
+#[cfg(feature = "video")]
+#[test]
+fn choosing_a_video_source_does_not_resize_the_buttons() {
+    let mut harness = harness();
+    open_tab(&mut harness, "tab-video");
+    let bar = harness.rect("video-sources");
+    let buttons: Vec<_> = harness
+        .ui()
+        .node_children(harness.node("video-sources"))
+        .to_vec();
+    assert!(buttons.len() > 1, "expected a button per source");
+    let before: Vec<_> = buttons
+        .iter()
+        .map(|id| harness.ui().node_rect(*id).expect("source button"))
+        .collect();
+    assert!(
+        before
+            .iter()
+            .all(|rect| (rect.width - before[0].width).abs() < 1.0
+                && (rect.y - before[0].y).abs() < 1.0),
+        "source buttons should share one row and one width, got {before:?}"
+    );
+    let share = (bar.width - 8.0 * (before.len() - 1) as f32) / before.len() as f32;
+    assert!(
+        (before[0].width - share).abs() < 2.0,
+        "each source button should take an equal share, button {:?} share {share} bar {bar:?}",
+        before[0]
+    );
+
+    let next = before[1];
+    harness.move_pointer(cappy::Point::new(
+        next.x + next.width / 2.0,
+        next.y + next.height / 2.0,
+    ));
+    harness.press();
+    harness.release();
+    harness.update();
+
+    let after: Vec<_> = buttons
+        .iter()
+        .map(|id| harness.ui().node_rect(*id).expect("source button"))
+        .collect();
+    assert_eq!(
+        before, after,
+        "choosing a source should not move or resize the buttons"
+    );
+}
+
+#[test]
 fn for_keeps_a_task_row_when_it_moves() {
     let mut harness = harness();
     open_tab(&mut harness, "tab-checklist");

@@ -65,7 +65,28 @@ stylesheet! {
         }
         /// Takes leftover space in a fixed column. `min_height: 0` lets it shrink below its
         /// content, which is what gives a nested scroll column a definite height.
-        Grow { flex_grow: 1.0, min_height: 0 }
+        /// `overflow_y` scrolls that content when it is taller than the leftover space.
+        Grow { flex_grow: 1.0, min_height: 0, overflow_y: Overflow::Auto }
+        /// One row of video sources. Each button takes the same share of the row.
+        SourceBar {
+            direction: FlexDirection::Row,
+            align: Align::Stretch,
+            gap: Space::Sm,
+        }
+        /// Equal share of [`SourceBar`]. `min_width: 0` lets the label stay inside that share.
+        SourceButton {
+            flex_grow: 1.0,
+            min_width: 0,
+            width: 0,
+            overflow_x: Overflow::Hidden,
+            overflow_y: Overflow::Hidden,
+        }
+        /// One line, centered in the equal-width button. A long title ends in an ellipsis.
+        SourceLabel {
+            width: percent(100.0),
+            ellipsis: true,
+            text_align: TextAlign::Center,
+        }
         /// Fills leftover height and scrolls when its children are taller.
         /// `min_height: 0` lets the column shrink below its content so `overflow_y` can scroll.
         ScrollList {

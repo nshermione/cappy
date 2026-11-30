@@ -24,6 +24,7 @@ mod harness;
 mod pipeline;
 
 pub use file::{OpenOptions, open, open_with, sample_path};
+pub use locator::clear_segment_cache;
 pub use player::{Player, player};
 pub use playlist::{open_dash, open_hls};
 pub use scrub::{Scrub, scrub_action, scrub_pts};

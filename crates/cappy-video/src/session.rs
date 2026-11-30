@@ -341,9 +341,14 @@ impl Session {
     }
 
     pub(crate) fn close_forward(&self) {
-        if let Some(buffer) = self.forward.lock().expect("video").as_ref() {
+        // The buffer holds this session. Leaving it in place keeps the session, its
+        // packets, and its decoded frames alive after the player is gone.
+        if let Some(buffer) = self.forward.lock().expect("video").take() {
             buffer.close();
         }
+        let mut control = self.control.lock().expect("video");
+        control.queue.clear();
+        control.previews.clear();
     }
 
     pub(crate) fn buffered(&self) -> Vec<(Duration, Duration)> {

@@ -1,7 +1,8 @@
 //! YUV quads for [`cappy_core::VideoPrimitive`]. One set of planes per video id.
 //! A new generation with the same size uploads into those textures.
+//! An id that this frame does not draw drops its textures.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use bytemuck::{Pod, Zeroable};
 use cappy_core::{Primitive, VideoPrimitive};
@@ -255,6 +256,10 @@ impl VideoLayer {
         self.textures_created
     }
 
+    pub fn cached(&self) -> usize {
+        self.cache.len()
+    }
+
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
@@ -270,6 +275,7 @@ impl VideoLayer {
         };
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         let mut instances = Vec::new();
+        let mut live = HashSet::new();
         self.commands.clear();
         for batch in batches {
             let mut draws = Vec::new();
@@ -281,6 +287,7 @@ impl VideoLayer {
                     continue;
                 }
                 let bind_group = self.planes(device, queue, video);
+                live.insert(video.id);
                 let slot = instances.len() as u32;
                 instances.push(VideoInstance::from_primitive(video, scale_factor));
                 draws.push(VideoDraw {
@@ -290,6 +297,7 @@ impl VideoLayer {
             }
             self.commands.push(draws);
         }
+        self.cache.retain(|id, _| live.contains(id));
         self.instances
             .write(device, queue, bytemuck::cast_slice(&instances));
     }
@@ -412,7 +420,13 @@ fn plane_texture(device: &wgpu::Device, label: &str, width: u32, height: u32) ->
     })
 }
 
-fn write_plane(queue: &wgpu::Queue, texture: &wgpu::Texture, bytes: &[u8], width: u32, height: u32) {
+fn write_plane(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    bytes: &[u8],
+    width: u32,
+    height: u32,
+) {
     let (padded, stride) = pad_rows(bytes, width, height);
     queue.write_texture(
         wgpu::TexelCopyTextureInfo {

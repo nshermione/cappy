@@ -29,7 +29,7 @@ impl Component for VideoTab {
                     "Click a source to play it. Hover the picture for controls.",
                     class = ThemeClass::Muted,
                 )
-                div(class = ThemeClass::Column, key = "video-sources") {
+                div(class = Class::SourceBar, key = "video-sources") {
                     for (clip in :catalog, key = clip.locator) {
                         { source_link(playing, reactive(clip)) }
                     }
@@ -53,16 +53,25 @@ fn source_link(playing: Reactive<Vec<Clip>>, clip: Reactive<Clip>) -> Element {
     let key_name = format!("video-link-{}", next.locator);
     element! {
         div(
-            class = ThemeClass::Btn,
+            class = [ThemeClass::Btn, Class::SourceButton],
             :class = if mark.with(|list| list.first().is_some_and(|row| row.locator == selected)) {
                 "btn-primary"
             } else {
                 ""
             },
             key = key_name,
-            on_click = move |_| pick.set(vec![next.clone()]),
+            on_click = move |_| {
+                let same = pick.with(|list| {
+                    list.first().is_some_and(|row| row.locator == next.locator)
+                });
+                if same {
+                    return;
+                }
+                cappy_video::clear_segment_cache();
+                pick.set(vec![next.clone()]);
+            },
         ) {
-            text(title)
+            text(title, class = Class::SourceLabel)
         }
     }
 }

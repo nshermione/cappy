@@ -147,6 +147,11 @@ impl Renderer {
         self.videos.textures_created()
     }
 
+    /// Plane sets still held. An id missing from the latest frame is gone.
+    pub fn video_cached(&self) -> usize {
+        self.videos.cached()
+    }
+
     pub fn paint_stats(&self) -> PaintStats {
         self.paint_stats
     }

@@ -387,6 +387,23 @@ mod tests {
     }
 
     #[test]
+    fn closing_the_store_drops_the_session() {
+        let session = Session::new(Vec::new(), None, Duration::from_secs(1), true);
+        let weak = Arc::downgrade(&session);
+        let buffer = ForwardBuffer::spawn(
+            Box::new(Script {
+                next_ms: 0,
+                reset: false,
+            }),
+            Arc::clone(&session),
+        );
+        session.attach_forward(buffer);
+        session.close_forward();
+        drop(session);
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
     fn the_window_drops_played_media_and_restarts_at_a_seek() {
         let session = Session::new(Vec::new(), None, Duration::from_secs(180), true);
         let buffer = ForwardBuffer::spawn(
