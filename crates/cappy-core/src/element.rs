@@ -18,7 +18,7 @@ use crate::clipboard::Clipboard;
 use crate::image_source::ImageSource;
 use crate::prop::{ByHandle, ByValue, PropInput};
 use crate::reactive::{Reactive, RetirePlaceholder};
-use crate::sound::SoundClip;
+use crate::sound::{SoundClip, SoundPlayback};
 use crate::{ClickEvent, ImeEvent, KeyEvent, PointerEvent};
 
 pub(crate) type ClickHandler = Box<dyn FnMut(&ClickEvent)>;
@@ -54,7 +54,7 @@ pub(crate) enum ElementContent {
     },
     /// A sound with no box. Mount starts it, dispose stops it, and hiding does not.
     Sound {
-        clip: SoundClip,
+        source: SoundSource,
         volume: Reactive<f32>,
         playing: Reactive<bool>,
         repeat: Reactive<bool>,
@@ -435,6 +435,12 @@ pub fn video(source: crate::VideoSource) -> Element {
     })
 }
 
+/// PCM already at the bus rate, or a live playback ring.
+pub(crate) enum SoundSource {
+    Clip(SoundClip),
+    Playback(SoundPlayback),
+}
+
 /// A sound with no box. It plays while the node is mounted and stops when the node is disposed.
 /// [`show`](crate::show) hides the node and leaves the sound running.
 ///
@@ -445,8 +451,25 @@ pub fn video(source: crate::VideoSource) -> Element {
 /// Panics when [`crate::Application::new`] has not run on this thread. The props are signals.
 #[must_use]
 pub fn sound(clip: SoundClip) -> Element {
+    sound_element(SoundSource::Clip(clip))
+}
+
+/// A live stream with no box. The node pulls `stream` while it is mounted and stops when the
+/// node is disposed. [`show`](crate::show) hides the node and leaves the stream running.
+///
+/// `stream` is interleaved stereo `f32` at the bus rate. `repeat` has no effect. Pausing stops
+/// pulls. Writes during the pause still enter the ring, and a full ring drops the oldest frames.
+///
+/// # Panics
+/// Panics when [`crate::Application::new`] has not run on this thread. The props are signals.
+#[must_use]
+pub fn sound_playback(stream: SoundPlayback) -> Element {
+    sound_element(SoundSource::Playback(stream))
+}
+
+fn sound_element(source: SoundSource) -> Element {
     Element::new(ElementContent::Sound {
-        clip,
+        source,
         volume: Reactive::placeholder(1.0),
         playing: Reactive::placeholder(true),
         repeat: Reactive::placeholder(false),

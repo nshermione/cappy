@@ -8,10 +8,10 @@ use crate::reactive::{live_signal_count, signal_is_alive, signal_subscriber_coun
 use crate::{
     Application, ButtonState, CanvasTick, Component, Context, Dynamic, Element, FocusScope,
     ImeEvent, InputEvent, IntoElement, Key, KeyEvent, Modifiers, PointerButton, PointerPhase,
-    Signal, Singleton, SingletonOf, Slot, SoundBus, SoundClip, SurfaceCommand, SurfaceOptions,
-    canvas, div, for_each, fragment, if_else, input, list_window, on_before_mount,
-    on_before_unmount, on_mounted, on_unmounted, on_updated, play_sound, show, slot, sound, text,
-    text_dyn, use_metrics, use_store,
+    Signal, Singleton, SingletonOf, Slot, SoundBus, SoundClip, SoundPlayback, SurfaceCommand,
+    SurfaceOptions, canvas, div, for_each, fragment, if_else, input, list_window, on_before_mount,
+    on_before_unmount, on_mounted, on_unmounted, on_updated, play_sound, show, slot, sound,
+    sound_playback, text, text_dyn, use_metrics, use_store,
 };
 use cappy_style::{
     Background, Color, Corners, Edges, FlexDirection, Overflow, SizeClass, StyleRefinement,
@@ -6006,7 +6006,7 @@ fn metrics_if_else_swaps_only_when_the_class_changes() {
 }
 
 fn tone(first: f32, second: f32) -> SoundClip {
-    SoundClip::pcm(&[first, first, second, second], 2, 48_000)
+    SoundClip::pcm(&[first, first, second, second])
 }
 
 fn hear(bus: &SoundBus) -> f32 {
@@ -6071,4 +6071,66 @@ fn play_sound_does_not_need_an_element() {
     handle.stop();
     assert!(handle.finished());
     assert_eq!(hear(&bus), 0.0);
+}
+
+#[test]
+fn hiding_a_playback_keeps_it_and_removing_it_stops_it() {
+    let ctx = context();
+    let bus = SoundBus::install();
+    let stream = SoundPlayback::new(bus.rate());
+    stream.write(&[0.2, 0.2, 0.4, 0.4]);
+    let visible = ctx.reactive(true);
+    let alive = ctx.reactive(true);
+    let playback = stream.clone();
+    let mut ui = Ui::new(
+        if_else(
+            move || alive.get(),
+            move || {
+                let playback = playback.clone();
+                show(
+                    move || visible.get(),
+                    move || sound_playback(playback.clone()),
+                )
+            },
+            || div(),
+        ),
+        Theme::light(),
+    );
+    ui.update(VIEWPORT);
+    assert!((hear(&bus) - 0.2).abs() < 1.0e-4);
+
+    visible.set(false);
+    ui.update(VIEWPORT);
+    assert!((hear(&bus) - 0.4).abs() < 1.0e-4);
+
+    alive.set(false);
+    ui.update(VIEWPORT);
+    stream.write(&[0.6, 0.6]);
+    assert_eq!(hear(&bus), 0.0);
+}
+
+#[test]
+fn a_paused_playback_resumes_on_the_newest_frames() {
+    let ctx = context();
+    let bus = SoundBus::install();
+    let playing = ctx.reactive(true);
+    let stream = SoundPlayback::new(bus.rate());
+    stream.write(&[0.2, 0.2]);
+    let mut ui = Ui::new(
+        sound_playback(stream.clone()).playing(playing),
+        Theme::light(),
+    );
+    ui.update(VIEWPORT);
+    assert!((hear(&bus) - 0.2).abs() < 1.0e-4);
+
+    playing.set(false);
+    ui.update(VIEWPORT);
+    assert_eq!(hear(&bus), 0.0);
+
+    stream.write(&[0.3, 0.3]);
+    let frames = (bus.rate() / 5).max(1) as usize;
+    stream.write(&vec![0.9; frames * 2]);
+    playing.set(true);
+    ui.update(VIEWPORT);
+    assert!((hear(&bus) - 0.9).abs() < 1.0e-4);
 }

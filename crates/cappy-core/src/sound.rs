@@ -1,8 +1,10 @@
 //! Shared mixer. One bus per application, one device behind it.
 //!
-//! Clips and video voices are interleaved stereo at [`MIX_RATE`]. The device, when a host binds
-//! one, pulls [`SoundBus::render`]. This module does not open a device and does not decode.
+//! Every voice is interleaved stereo `f32` at [`SoundBus::rate`]. The default rate is [`MIX_RATE`].
+//! The device, when a host binds one, pulls [`SoundBus::render`]. This module does not open a
+//! device, does not decode, and does not resample.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -18,7 +20,7 @@ pub const MIX_CHANNELS: u16 = 2;
 /// Something the mixer can pull. A paused slot is not pulled, so a voice must not advance unless
 /// [`SoundVoice::pull`] runs.
 pub trait SoundVoice: Send + Sync {
-    /// Fills `frames` with interleaved stereo samples at [`MIX_RATE`].
+    /// Fills `frames` with interleaved stereo samples at the bus rate.
     fn pull(&self, frames: &mut [f32]);
 
     /// The mixer drops the voice on the next render.
@@ -33,28 +35,23 @@ pub trait SoundOutput: Send + Sync {
     fn start(&self, bus: Arc<SoundBus>);
 }
 
-/// PCM already in memory, stored as interleaved stereo at [`MIX_RATE`].
+/// PCM already at the bus rate, stored as interleaved stereo `f32`.
 #[derive(Clone)]
 pub struct SoundClip {
     samples: Arc<[f32]>,
 }
 
 impl SoundClip {
-    /// Interleaved `samples` at `rate`. One or two channels. Other channel counts become stereo
-    /// by keeping the first two, or mono when there is only one.
+    /// Copies interleaved stereo `samples`. A trailing sample with no pair is dropped.
+    ///
+    /// `samples` are already at the bus rate. Changing the rate or the channel count is the
+    /// caller's job.
     #[must_use]
-    pub fn pcm(samples: &[f32], channels: u16, rate: u32) -> Self {
-        let channels = if channels <= 1 { 1 } else { 2 };
+    pub fn pcm(samples: &[f32]) -> Self {
+        let count = samples.len() & !1;
         Self {
-            samples: resample(samples, channels, rate.max(1)),
+            samples: Arc::from(&samples[..count]),
         }
-    }
-
-    /// PCM or IEEE-float WAV. Compressed files are rejected.
-    pub fn wav(bytes: &[u8]) -> Result<Self, String> {
-        let (format, data) = read_wav(bytes)?;
-        let decoded = decode_wav(data, &format)?;
-        Ok(Self::pcm(&decoded, format.channels, format.rate))
     }
 }
 
@@ -149,6 +146,7 @@ impl Default for Mixer {
 
 /// Mixes voices into one stereo buffer. The application holds one, behind [`Arc`].
 pub struct SoundBus {
+    rate: u32,
     inner: Mutex<Mixer>,
 }
 
@@ -159,25 +157,48 @@ impl fmt::Debug for SoundBus {
 }
 
 impl SoundBus {
-    /// A bus that is not installed on the runtime. Tests render it themselves.
+    /// A bus at [`MIX_RATE`] that is not installed on the runtime. Tests render it themselves.
     #[must_use]
     pub fn new() -> Arc<Self> {
+        Self::with_rate(MIX_RATE)
+    }
+
+    /// A bus at `rate` samples per second. `0` uses [`MIX_RATE`]. The rate does not change.
+    #[must_use]
+    pub fn with_rate(rate: u32) -> Arc<Self> {
         Arc::new(Self {
+            rate: live_rate(rate),
             inner: Mutex::new(Mixer::default()),
         })
     }
 
-    /// The bus on this thread's runtime, creating it when none is installed yet.
+    /// Samples per second of every voice on this bus.
+    #[must_use]
+    pub fn rate(&self) -> u32 {
+        self.rate
+    }
+
+    /// The bus on this thread's runtime, creating it at [`MIX_RATE`] when none is installed yet.
     ///
     /// # Panics
     /// Panics when [`crate::Application::new`] has not run on this thread.
     #[must_use]
     pub fn install() -> Arc<Self> {
+        Self::install_with(MIX_RATE)
+    }
+
+    /// The installed bus. A missing bus is created at `rate`. An existing bus is returned as it
+    /// is, including a rate chosen by an earlier call.
+    ///
+    /// # Panics
+    /// Panics when [`crate::Application::new`] has not run on this thread.
+    #[must_use]
+    pub fn install_with(rate: u32) -> Arc<Self> {
         let runtime = runtime();
         if let Some(existing) = runtime.sound.borrow().clone() {
             return existing;
         }
-        let bus = Self::new();
+        let bus = Self::with_rate(rate);
         *runtime.sound.borrow_mut() = Some(Arc::clone(&bus));
         bus
     }
@@ -205,6 +226,19 @@ impl SoundBus {
         let voice = Arc::new(ClipVoice::new(clip));
         voice.set_repeating(repeat);
         self.insert(voice, gain, paused)
+    }
+
+    /// Plays `stream`. `paused` skips pulls until [`VoiceHandle::resume`].
+    ///
+    /// `stream` is already interleaved stereo at [`rate`](Self::rate). A full ring drops the
+    /// oldest frames.
+    pub fn play_playback(
+        self: &Arc<Self>,
+        stream: SoundPlayback,
+        gain: f32,
+        paused: bool,
+    ) -> VoiceHandle {
+        self.insert(Arc::new(PlaybackVoice::new(stream)), gain, paused)
     }
 
     /// Adds a stream, such as a video session. The voice's own gain is separate from `1` here.
@@ -236,7 +270,8 @@ impl SoundBus {
         }
     }
 
-    /// Mixes one buffer of interleaved stereo at [`MIX_RATE`]. The sum is clamped to `-1..=1`.
+    /// Mixes one buffer of interleaved stereo at [`rate`](Self::rate). The sum is clamped to
+    /// `-1..=1`.
     pub fn render(&self, out: &mut [f32]) {
         if out.is_empty() {
             return;
@@ -421,160 +456,107 @@ fn finite_gain(gain: f32) -> f32 {
     }
 }
 
-fn resample(samples: &[f32], channels: usize, rate: u32) -> Arc<[f32]> {
-    let frames = samples.len() / channels;
-    if frames == 0 {
-        return Arc::from([]);
-    }
-    if rate == MIX_RATE && channels == usize::from(MIX_CHANNELS) {
-        let count = frames * channels;
-        return Arc::from(&samples[..count]);
-    }
-    let out_frames = ((frames as u64) * u64::from(MIX_RATE) / u64::from(rate)).max(1) as usize;
-    let mut out = Vec::with_capacity(out_frames * 2);
-    for index in 0..out_frames {
-        let source = (index as f64) * f64::from(rate) / f64::from(MIX_RATE);
-        let left = source.floor() as usize;
-        let frac = (source - left as f64) as f32;
-        let right = (left + 1).min(frames - 1);
-        let (l0, r0) = frame_at(samples, channels, left);
-        let (l1, r1) = frame_at(samples, channels, right);
-        out.push(l0 + (l1 - l0) * frac);
-        out.push(r0 + (r1 - r0) * frac);
-    }
-    Arc::from(out)
+fn live_rate(rate: u32) -> u32 {
+    if rate == 0 { MIX_RATE } else { rate }
 }
 
-fn frame_at(samples: &[f32], channels: usize, frame: usize) -> (f32, f32) {
-    let start = frame * channels;
-    let left = samples.get(start).copied().unwrap_or(0.0);
-    if channels == 1 {
-        (left, left)
-    } else {
-        (left, samples.get(start + 1).copied().unwrap_or(left))
+/// Frames kept in a playback ring. About 200 ms at `rate`.
+fn playback_frames(rate: u32) -> usize {
+    usize::try_from(rate / 5).unwrap_or(1).max(1)
+}
+
+/// Live PCM the mixer pulls. One direction: the caller writes, the bus reads.
+///
+/// Samples are interleaved stereo `f32` at the rate passed to [`SoundPlayback::new`]. [`Clone`]
+/// shares one ring. [`SoundPlayback::write`] does not block. A full ring drops the oldest frames.
+#[derive(Clone)]
+pub struct SoundPlayback {
+    inner: Arc<Mutex<PlaybackRing>>,
+}
+
+struct PlaybackRing {
+    samples: VecDeque<f32>,
+    capacity: usize,
+    closed: bool,
+}
+
+struct PlaybackVoice {
+    stream: SoundPlayback,
+}
+
+impl PlaybackVoice {
+    fn new(stream: SoundPlayback) -> Self {
+        Self { stream }
     }
 }
 
-struct WavFormat {
-    format: u16,
-    channels: u16,
-    rate: u32,
-    bits: u16,
+impl SoundPlayback {
+    /// A ring of about 200 ms at `rate`. `0` uses [`MIX_RATE`].
+    #[must_use]
+    pub fn new(rate: u32) -> Self {
+        let frames = playback_frames(live_rate(rate));
+        Self {
+            inner: Arc::new(Mutex::new(PlaybackRing {
+                samples: VecDeque::with_capacity(frames * 2),
+                capacity: frames * 2,
+                closed: false,
+            })),
+        }
+    }
+
+    /// Copies interleaved stereo frames. A trailing sample with no pair is dropped.
+    ///
+    /// A closed stream ignores the write. When the ring is full, the oldest frames are dropped.
+    pub fn write(&self, samples: &[f32]) {
+        let mut ring = self.inner.lock().expect("playback");
+        if ring.closed {
+            return;
+        }
+        let mut incoming = &samples[..samples.len() & !1];
+        if incoming.len() > ring.capacity {
+            incoming = &incoming[incoming.len() - ring.capacity..];
+        }
+        let overflow = ring
+            .samples
+            .len()
+            .saturating_add(incoming.len())
+            .saturating_sub(ring.capacity);
+        if overflow > 0 {
+            ring.samples.drain(..overflow);
+        }
+        ring.samples.extend(incoming.iter().copied());
+    }
+
+    /// Ignores later writes. The voice finishes once the ring has been pulled empty.
+    pub fn close(&self) {
+        self.inner.lock().expect("playback").closed = true;
+    }
+
+    fn read_into(&self, out: &mut [f32]) {
+        let mut ring = self.inner.lock().expect("playback");
+        let mut filled = 0;
+        while filled + 1 < out.len() && ring.samples.len() >= 2 {
+            out[filled] = ring.samples.pop_front().unwrap_or(0.0);
+            out[filled + 1] = ring.samples.pop_front().unwrap_or(0.0);
+            filled += 2;
+        }
+        out[filled..].fill(0.0);
+    }
+
+    fn is_finished(&self) -> bool {
+        let ring = self.inner.lock().expect("playback");
+        ring.closed && ring.samples.len() < 2
+    }
 }
 
-fn read_wav(bytes: &[u8]) -> Result<(WavFormat, &[u8]), String> {
-    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
-        return Err("not a wav file".to_owned());
+impl SoundVoice for PlaybackVoice {
+    fn pull(&self, frames: &mut [f32]) {
+        self.stream.read_into(frames);
     }
-    let mut offset = 12;
-    let mut format = None;
-    let mut data = None;
-    while offset + 8 <= bytes.len() {
-        let id = &bytes[offset..offset + 4];
-        let size = u32::from_le_bytes(bytes[offset + 4..offset + 8].try_into().expect("wav size"))
-            as usize;
-        offset += 8;
-        if offset + size > bytes.len() {
-            return Err("wav chunk is truncated".to_owned());
-        }
-        let chunk = &bytes[offset..offset + size];
-        if id == b"fmt " {
-            format = Some(read_fmt(chunk)?);
-        } else if id == b"data" {
-            data = Some(chunk);
-        }
-        offset += size + (size & 1);
-    }
-    let format = format.ok_or_else(|| "wav file has no fmt chunk".to_owned())?;
-    let data = data.ok_or_else(|| "wav file has no data chunk".to_owned())?;
-    Ok((format, data))
-}
 
-fn read_fmt(chunk: &[u8]) -> Result<WavFormat, String> {
-    if chunk.len() < 16 {
-        return Err("wav fmt chunk is short".to_owned());
+    fn finished(&self) -> bool {
+        self.stream.is_finished()
     }
-    let format = u16::from_le_bytes(chunk[0..2].try_into().expect("wav format"));
-    let channels = u16::from_le_bytes(chunk[2..4].try_into().expect("wav channels"));
-    let rate = u32::from_le_bytes(chunk[4..8].try_into().expect("wav rate"));
-    let bits = u16::from_le_bytes(chunk[14..16].try_into().expect("wav bits"));
-    if format != 1 && format != 3 {
-        return Err("wav compression is not pcm".to_owned());
-    }
-    if channels != 1 && channels != 2 {
-        return Err("wav needs one or two channels".to_owned());
-    }
-    if rate == 0 {
-        return Err("wav sample rate is zero".to_owned());
-    }
-    let allowed = if format == 3 {
-        bits == 32
-    } else {
-        matches!(bits, 8 | 16 | 24 | 32)
-    };
-    if !allowed {
-        return Err("wav sample width is not supported".to_owned());
-    }
-    Ok(WavFormat {
-        format,
-        channels,
-        rate,
-        bits,
-    })
-}
-
-fn decode_wav(data: &[u8], format: &WavFormat) -> Result<Vec<f32>, String> {
-    let width = usize::from(format.bits / 8);
-    let frame = width * usize::from(format.channels);
-    if frame == 0 {
-        return Err("wav frame is empty".to_owned());
-    }
-    let frames = data.len() / frame;
-    let mut samples = Vec::with_capacity(frames * usize::from(format.channels));
-    for frame_index in 0..frames {
-        let start = frame_index * frame;
-        for channel in 0..usize::from(format.channels) {
-            let sample = &data[start + channel * width..start + (channel + 1) * width];
-            samples.push(decode_sample(sample, format)?);
-        }
-    }
-    Ok(samples)
-}
-
-fn decode_sample(sample: &[u8], format: &WavFormat) -> Result<f32, String> {
-    if format.format == 3 {
-        let bytes: [u8; 4] = sample
-            .try_into()
-            .map_err(|_| "wav float sample is short".to_owned())?;
-        return Ok(f32::from_le_bytes(bytes));
-    }
-    let value = match format.bits {
-        8 => (f32::from(sample[0]) - 128.0) / 128.0,
-        16 => {
-            let bytes: [u8; 2] = sample
-                .try_into()
-                .map_err(|_| "wav sample is short".to_owned())?;
-            f32::from(i16::from_le_bytes(bytes)) / 32768.0
-        }
-        24 => {
-            let unsigned =
-                u32::from(sample[0]) | (u32::from(sample[1]) << 8) | (u32::from(sample[2]) << 16);
-            let signed = if unsigned & 0x80_0000 == 0 {
-                unsigned as i32
-            } else {
-                (unsigned | 0xFF00_0000) as i32
-            };
-            signed as f32 / 8_388_608.0
-        }
-        32 => {
-            let bytes: [u8; 4] = sample
-                .try_into()
-                .map_err(|_| "wav sample is short".to_owned())?;
-            i32::from_le_bytes(bytes) as f32 / 2_147_483_648.0
-        }
-        _ => return Err("wav sample width is not supported".to_owned()),
-    };
-    Ok(value)
 }
 
 #[cfg(test)]
@@ -589,15 +571,15 @@ mod tests {
     #[test]
     fn two_voices_sum_and_the_sum_is_clamped() {
         let bus = SoundBus::new();
-        bus.play(SoundClip::pcm(&[0.25, 0.25], 2, MIX_RATE));
-        bus.play(SoundClip::pcm(&[0.25, 0.25], 2, MIX_RATE));
+        bus.play(SoundClip::pcm(&[0.25, 0.25]));
+        bus.play(SoundClip::pcm(&[0.25, 0.25]));
         let mut out = [0.0; 2];
         bus.render(&mut out);
         near(out[0], 0.5);
 
         let bus = SoundBus::new();
-        bus.play(SoundClip::pcm(&[0.75, 0.75], 2, MIX_RATE));
-        bus.play(SoundClip::pcm(&[0.75, 0.75], 2, MIX_RATE));
+        bus.play(SoundClip::pcm(&[0.75, 0.75]));
+        bus.play(SoundClip::pcm(&[0.75, 0.75]));
         bus.set_gain(1.0);
         let mut out = [0.0; 2];
         bus.render(&mut out);
@@ -608,7 +590,7 @@ mod tests {
     fn master_gain_scales_the_mix() {
         let bus = SoundBus::new();
         bus.set_gain(0.5);
-        bus.play(SoundClip::pcm(&[0.4, 0.4], 2, MIX_RATE));
+        bus.play(SoundClip::pcm(&[0.4, 0.4]));
         let mut out = [0.0; 2];
         bus.render(&mut out);
         near(out[0], 0.2);
@@ -617,7 +599,7 @@ mod tests {
     #[test]
     fn pause_holds_the_cursor_and_drop_does_not_stop() {
         let bus = SoundBus::new();
-        let handle = bus.play(SoundClip::pcm(&[0.2, 0.2, 0.7, 0.7], 2, MIX_RATE));
+        let handle = bus.play(SoundClip::pcm(&[0.2, 0.2, 0.7, 0.7]));
         let mut out = [0.0; 2];
         bus.render(&mut out);
         near(out[0], 0.2);
@@ -629,7 +611,7 @@ mod tests {
         near(out[0], 0.7);
 
         let bus = SoundBus::new();
-        let handle = bus.play(SoundClip::pcm(&[0.3, 0.3, 0.6, 0.6], 2, MIX_RATE));
+        let handle = bus.play(SoundClip::pcm(&[0.3, 0.3, 0.6, 0.6]));
         drop(handle);
         let mut out = [0.0; 2];
         bus.render(&mut out);
@@ -641,14 +623,14 @@ mod tests {
     #[test]
     fn stop_removes_the_voice_and_repeat_wraps() {
         let bus = SoundBus::new();
-        let handle = bus.play(SoundClip::pcm(&[0.4, 0.4], 2, MIX_RATE));
+        let handle = bus.play(SoundClip::pcm(&[0.4, 0.4]));
         handle.stop();
         assert!(handle.finished());
         let mut out = [0.0; 2];
         bus.render(&mut out);
         near(out[0], 0.0);
 
-        let handle = bus.start(SoundClip::pcm(&[0.3, 0.3], 2, MIX_RATE), 1.0, false, true);
+        let handle = bus.start(SoundClip::pcm(&[0.3, 0.3]), 1.0, false, true);
         let mut out = [0.0; 2];
         bus.render(&mut out);
         near(out[0], 0.3);
@@ -660,39 +642,65 @@ mod tests {
     #[test]
     fn play_sound_without_a_bus_is_already_finished() {
         Application::new();
-        let handle = play_sound(SoundClip::pcm(&[1.0, 1.0], 1, MIX_RATE));
+        let handle = play_sound(SoundClip::pcm(&[1.0, 1.0]));
         assert!(handle.finished());
     }
 
     #[test]
-    fn a_pcm_wav_plays_through_the_bus() {
-        let bytes = wav_mono_i16(16_384, MIX_RATE);
-        let clip = SoundClip::wav(&bytes).expect("wav");
+    fn install_with_keeps_the_first_rate() {
+        Application::new();
+        let bus = SoundBus::install_with(22_050);
+        assert_eq!(bus.rate(), 22_050);
+        let again = SoundBus::install();
+        assert_eq!(again.rate(), 22_050);
+        assert!(Arc::ptr_eq(&bus, &again));
+    }
+
+    #[test]
+    fn a_clip_plays_the_samples_it_was_given() {
         let bus = SoundBus::new();
-        bus.play(clip);
+        bus.play(SoundClip::pcm(&[0.5, 0.25, 0.1]));
         let mut out = [0.0; 2];
         bus.render(&mut out);
         near(out[0], 0.5);
-        near(out[1], 0.5);
+        near(out[1], 0.25);
+        bus.render(&mut out);
+        near(out[0], 0.0);
     }
 
-    fn wav_mono_i16(sample: i16, rate: u32) -> Vec<u8> {
-        let data = sample.to_le_bytes();
-        let mut bytes = Vec::new();
-        bytes.extend(b"RIFF");
-        bytes.extend(36u32.wrapping_add(data.len() as u32).to_le_bytes());
-        bytes.extend(b"WAVE");
-        bytes.extend(b"fmt ");
-        bytes.extend(16u32.to_le_bytes());
-        bytes.extend(1u16.to_le_bytes());
-        bytes.extend(1u16.to_le_bytes());
-        bytes.extend(rate.to_le_bytes());
-        bytes.extend((rate * 2).to_le_bytes());
-        bytes.extend(2u16.to_le_bytes());
-        bytes.extend(16u16.to_le_bytes());
-        bytes.extend(b"data");
-        bytes.extend((data.len() as u32).to_le_bytes());
-        bytes.extend(data);
-        bytes
+    #[test]
+    fn playback_underruns_with_silence_and_keeps_the_newest_frames() {
+        let bus = SoundBus::new();
+        let stream = SoundPlayback::new(bus.rate());
+        stream.write(&[0.3, 0.3, 0.2]);
+        bus.play_playback(stream.clone(), 1.0, false);
+        let mut out = [0.0; 2];
+        bus.render(&mut out);
+        near(out[0], 0.3);
+        bus.render(&mut out);
+        near(out[0], 0.0);
+
+        let frames = (bus.rate() / 5).max(1) as usize;
+        let mut samples = vec![0.1, 0.1];
+        samples.extend(std::iter::repeat(0.4).take(frames * 2));
+        stream.write(&samples);
+        bus.render(&mut out);
+        near(out[0], 0.4);
+    }
+
+    #[test]
+    fn closing_a_playback_finishes_the_voice_after_the_ring_drains() {
+        let bus = SoundBus::new();
+        let stream = SoundPlayback::new(bus.rate());
+        stream.write(&[0.5, 0.5]);
+        stream.close();
+        stream.write(&[0.9, 0.9]);
+        let handle = bus.play_playback(stream, 1.0, false);
+        let mut out = [0.0; 2];
+        bus.render(&mut out);
+        near(out[0], 0.5);
+        assert!(handle.finished());
+        bus.render(&mut out);
+        near(out[0], 0.0);
     }
 }

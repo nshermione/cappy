@@ -251,7 +251,7 @@ impl Session {
         if self.voice.lock().expect("video").is_some() {
             return;
         }
-        self.prepare_audio(MIX_CHANNELS, MIX_RATE);
+        self.prepare_audio(MIX_CHANNELS, bus.rate());
         let session = Arc::clone(self);
         let voice: Arc<dyn SoundVoice> = session;
         let handle = bus.add_voice(voice);

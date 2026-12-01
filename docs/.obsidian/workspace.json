@@ -4,20 +4,20 @@
     "type": "split",
     "children": [
       {
-        "id": "b7d0df52ed18dcaa",
+        "id": "819f0e032dd81713",
         "type": "tabs",
         "children": [
           {
-            "id": "9529cce2415cba73",
+            "id": "2c0fccfee08ebbd5",
             "type": "leaf",
             "state": {
               "type": "canvas",
               "state": {
                 "file": "Sơ đồ video và sound.canvas",
                 "viewState": {
-                  "x": 1532.4454928275636,
-                  "y": 2422.1008862029853,
-                  "zoom": -0.7345336914062499
+                  "x": 1919.0118433138987,
+                  "y": 1198.7570362330885,
+                  "zoom": -1.0048750306701797
                 }
               },
               "icon": "lucide-layout-dashboard",
@@ -189,7 +189,7 @@
       "bases:Create new base": false
     }
   },
-  "active": "9529cce2415cba73",
+  "active": "2c0fccfee08ebbd5",
   "lastOpenFiles": [
     "Sơ đồ video và sound.canvas"
   ]

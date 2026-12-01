@@ -409,7 +409,7 @@ impl Ui {
                 clock: None,
             }),
             ElementContent::Sound {
-                clip,
+                source,
                 volume,
                 playing,
                 repeat,
@@ -417,9 +417,17 @@ impl Ui {
                 let gain = volume.get_untracked();
                 let hear = playing.get_untracked();
                 let again = repeat.get_untracked();
-                let voice = crate::sound::SoundBus::current()
-                    .map(|bus| bus.start(clip, gain, !hear, again))
-                    .unwrap_or_else(crate::sound::VoiceHandle::detached);
+                let voice = match crate::sound::SoundBus::current() {
+                    Some(bus) => match source {
+                        crate::element::SoundSource::Clip(clip) => {
+                            bus.start(clip, gain, !hear, again)
+                        }
+                        crate::element::SoundSource::Playback(stream) => {
+                            bus.play_playback(stream, gain, !hear)
+                        }
+                    },
+                    None => crate::sound::VoiceHandle::detached(),
+                };
                 NodeContent::Sound {
                     voice,
                     volume,

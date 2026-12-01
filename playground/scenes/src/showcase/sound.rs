@@ -4,6 +4,7 @@
 
 use cappy::Class as ThemeClass;
 use cappy::prelude::*;
+use cappy_sound::clip;
 
 use super::style::Class;
 
@@ -208,5 +209,6 @@ fn tone(frequency: f32, seconds: f32, gain: f32, fade: bool) -> SoundClip {
         }
         samples.push(sample);
     }
-    SoundClip::pcm(&samples, 1, 48_000)
+    let target = SoundBus::current().map(|bus| bus.rate()).unwrap_or(48_000);
+    clip(&samples, 1, 48_000, target)
 }

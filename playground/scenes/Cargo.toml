@@ -14,6 +14,7 @@ video = ["dep:cappy-video"]
 
 [dependencies]
 cappy = { workspace = true, features = ["basic"] }
+cappy-sound.workspace = true
 cappy-components.workspace = true
 cappy-video = { workspace = true, optional = true }
 cappy-winit = { workspace = true, optional = true }

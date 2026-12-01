@@ -1,11 +1,17 @@
-//! One output device for [`cappy_core::SoundBus`]. The device stays closed until the first voice
-//! is added. A missing device leaves the bus silent.
+//! One output device for [`cappy_core::SoundBus`], plus helpers that turn foreign PCM into the
+//! bus contract. The device stays closed until the first voice is added. A missing device leaves
+//! the bus silent.
 //!
-//! The wasm build installs nothing. Playback there waits for a Web Audio backend.
+//! The wasm build installs nothing. Playback there waits for a Web Audio backend. [`clip`] and
+//! [`wav`] still convert samples on that target.
+
+mod convert;
 
 use std::sync::Arc;
 
 use cappy_core::SoundBus;
+
+pub use convert::{clip, wav};
 
 #[cfg(not(target_arch = "wasm32"))]
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -85,7 +91,7 @@ struct Output {
 #[cfg(not(target_arch = "wasm32"))]
 impl Output {
     fn new(bus: Arc<SoundBus>, channels: u16, rate: u32) -> Self {
-        let step = f64::from(cappy_core::MIX_RATE) / f64::from(rate.max(1));
+        let step = f64::from(bus.rate()) / f64::from(rate.max(1));
         Self {
             bus,
             channels,
