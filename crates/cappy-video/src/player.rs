@@ -142,7 +142,6 @@ impl Component for Player {
         let locator = self.locator.get();
         let hear = self.audio.get();
         let sound = SoundBus::current();
-        let watch = opened.clone();
         let ready = self.ready.clone();
         on_mounted(move || {
             arm_spinner();
@@ -163,19 +162,17 @@ impl Component for Player {
                     *guard = Some(result);
                 }
             });
-            poll_open(slot, watch, ready.clone());
+            poll_open(slot, opened, ready.clone());
         });
-        let shown = opened.clone();
-        let stage_fill = fill;
         let controls = self.controls;
         element! {
             div(key = "video-open", class = Class::Column) {
                 { if_else(
-                    move || shown.with(|value| value.is_some()),
-                    move || match shown.get() {
+                    move || opened.with(|value| value.is_some()),
+                    move || match opened.get() {
                         Some(Ok(source)) => Stage {
                             source,
-                            fill: stage_fill,
+                            fill,
                             controls,
                         }
                         .into_element(),
@@ -255,16 +252,12 @@ impl Component for Stage {
         } else {
             on_mounted(arm_spinner);
         }
-        let cue_shown = chrome.cue;
-        let cue_text = chrome.cue;
-        let windowed = chrome.clone();
+        let cue = chrome.cue;
         let covered = chrome.clone();
-        let windowed_hover = over_stage;
-        let covered_hover = over_stage;
-        let windowed_controls = self.controls;
-        let covered_controls = self.controls;
-        let windowed_source = source.clone();
-        let covered_source = source;
+        let windowed = chrome;
+        let controls = self.controls;
+        let covered_source = source.clone();
+        let windowed_source = source;
         let stage_fill = self.fill;
         div()
             .class(Class::Column)
@@ -275,8 +268,8 @@ impl Component for Stage {
                     stage_view(
                         covered_source.clone(),
                         covered.clone(),
-                        covered_controls,
-                        covered_hover,
+                        controls,
+                        over_stage,
                         true,
                     )
                 },
@@ -284,19 +277,15 @@ impl Component for Stage {
                     stage_view(
                         windowed_source.clone(),
                         windowed.clone(),
-                        windowed_controls,
-                        windowed_hover,
+                        controls,
+                        over_stage,
                         false,
                     )
                 },
             ))
             .child(show(
-                move || !cue_shown.get().is_empty(),
-                move || {
-                    text(move || cue_text.get())
-                        .class(Class::Muted)
-                        .key("video-cue")
-                },
+                move || !cue.get().is_empty(),
+                move || text(move || cue.get()).class(Class::Muted).key("video-cue"),
             ))
     }
 }
@@ -436,21 +425,19 @@ fn stage_view(
     over_stage: Reactive<bool>,
     fill: bool,
 ) -> Element {
-    let picture = source;
+    let pixels = chrome.pixels;
     let bar_chrome = chrome.clone();
     let menu_chrome = chrome.clone();
-    let hover_stage = over_stage;
     let mut stage = div()
         .key("video-stage")
         .class(Class::Column)
-        .on_hover(move |inside| hover_stage.set(inside));
+        .on_hover(move |inside| over_stage.set(inside));
     if fill {
         stage = stage
             .overlay()
             .place(Point::new(0.0, 0.0))
             .style(fullscreen_frame());
     } else {
-        let pixels = chrome.pixels;
         stage = stage.style(move || window_frame(pixels.get()));
     }
     let radius = if fill { 0.0 } else { 8.0 };
@@ -462,7 +449,7 @@ fn stage_view(
             .into_element(),
         )
         .child(
-            video(picture).fit(ObjectFit::Contain).style(
+            video(source).fit(ObjectFit::Contain).style(
                 StyleRefinement::default()
                     .width(percent(100.0))
                     .min_height(0.0)
@@ -472,10 +459,7 @@ fn stage_view(
             ),
         )
         .child(show(
-            {
-                let waiting = chrome.pixels;
-                move || waiting.get() == (0, 0)
-            },
+            move || pixels.get() == (0, 0),
             || spinner().overlay().place(loading_point),
         ))
         .child(if_else(
@@ -484,19 +468,13 @@ fn stage_view(
                 let bar = bar_chrome.clone();
                 let menu = menu_chrome.clone();
                 let bar_when = bar.clone();
-                let stage_hover = over_stage;
+                let open = menu.settings;
                 fragment([
                     show(
-                        move || bar_when.chrome_visible(stage_hover.get()),
+                        move || bar_when.chrome_visible(over_stage.get()),
                         move || control_bar(bar.clone()),
                     ),
-                    show(
-                        {
-                            let open = menu.settings;
-                            move || open.get()
-                        },
-                        move || settings_menu(menu.clone()),
-                    ),
+                    show(move || open.get(), move || settings_menu(menu.clone())),
                 ])
             },
             || fragment(Vec::<Element>::new()),
@@ -510,29 +488,21 @@ fn control_bar(chrome: Chrome) -> Element {
     let seek = chrome.clone();
     let toggle = chrome.clone();
     let toggle_fill = chrome.fill;
-    let full_text = chrome.full_label;
-    let action = chrome.action;
     let full_label = chrome.full_label;
+    let action = chrome.action;
     let label = chrome.label;
-    let placed = chrome.pixels;
-    let sized = chrome.pixels;
-    let row_pixels = chrome.pixels;
-    let clock_pixels = chrome.pixels;
-    let play_pixels = chrome.pixels;
-    let settings_pixels = chrome.pixels;
-    let full_pixels = chrome.pixels;
     div()
         .key("video-controls")
         .overlay()
         .on_hover(move |inside| hover.set(inside))
-        .place(move || bar_origin(placed.get()))
+        .place(move || bar_origin())
         .style(bar_style())
-        .style(move || bar_box(sized.get()))
+        .style(move || bar_box())
         .child(progress(seek))
         .child(
             div()
                 .style(move || {
-                    let scale = control_scale(row_pixels.get());
+                    let scale = control_scale();
                     StyleRefinement::default()
                         .direction(FlexDirection::Row)
                         .align(Align::Center)
@@ -541,19 +511,19 @@ fn control_bar(chrome: Chrome) -> Element {
                         .padding_x(6.0 * scale)
                 })
                 .child(
-                    icon_button("video-play", play_pixels, move |_| toggle_play(&play))
+                    icon_button("video-play", move |_| toggle_play(&play))
                         .child(text(move || action.get())),
                 )
                 .child(volume_control(&chrome))
                 .child(text(move || label.get()).key("video-clock").style(move || {
-                    let scale = control_scale(clock_pixels.get());
+                    let scale = control_scale();
                     StyleRefinement::default()
                         .font_size(12.0 * scale)
                         .padding_x(8.0 * scale)
                 }))
                 .child(div().style(StyleRefinement::default().flex_grow(1.0)))
                 .child(
-                    icon_button("video-settings-toggle", settings_pixels, move |_| {
+                    icon_button("video-settings-toggle", move |_| {
                         if toggle.settings.get() {
                             close_menu(&toggle);
                         } else {
@@ -564,11 +534,11 @@ fn control_bar(chrome: Chrome) -> Element {
                     .child(text(SETTINGS)),
                 )
                 .child(
-                    icon_button("video-full", full_pixels, move |_| {
+                    icon_button("video-full", move |_| {
                         let next = !Context::current().is_fullscreen();
                         Context::current().request_fullscreen(next);
                         toggle_fill.set(next);
-                        full_text.set(if next { FIT } else { FULL }.to_owned());
+                        full_label.set(if next { FIT } else { FULL }.to_owned());
                     })
                     .child(text(move || full_label.get())),
                 ),
@@ -583,94 +553,68 @@ fn volume_control(chrome: &Chrome) -> Element {
     let slider = chrome.clone();
     let muted = chrome.muted;
     let volume = chrome.volume;
-    let fill = chrome.volume;
-    let fill_muted = chrome.muted;
-    let knob = chrome.volume;
-    let knob_muted = chrome.muted;
-    let pixels = chrome.pixels;
-    let track_pixels = chrome.pixels;
-    let knob_pixels = chrome.pixels;
-    let row_pixels = chrome.pixels;
     div()
         .style(move || {
             StyleRefinement::default()
                 .direction(FlexDirection::Row)
                 .align(Align::Center)
-                .gap(2.0 * control_scale(row_pixels.get()))
+                .gap(2.0 * control_scale())
         })
         .child(
-            icon_button("video-mute", pixels, move |_| toggle_mute(&toggle)).child(speaker_mark(
-                muted,
-                volume,
-                track_pixels,
-            )),
+            icon_button("video-mute", move |_| toggle_mute(&toggle))
+                .child(speaker_mark(muted, volume)),
         )
         .child(
             div()
                 .key("video-volume")
-                .style({
-                    let pixels = knob_pixels;
-                    move || {
-                        let scale = control_scale(pixels.get());
-                        StyleRefinement::default()
-                            .direction(FlexDirection::Column)
-                            .justify(Justify::Center)
-                            .width(72.0 * scale)
-                            .height(32.0 * scale)
-                            .cursor(CursorIcon::Pointer)
-                    }
+                .style(move || {
+                    let scale = control_scale();
+                    StyleRefinement::default()
+                        .direction(FlexDirection::Column)
+                        .justify(Justify::Center)
+                        .width(72.0 * scale)
+                        .height(32.0 * scale)
+                        .cursor(CursorIcon::Pointer)
                 })
                 .on_pointer(move |event| {
                     volume_pointer(&slider, event.phase, event.button, event.position.x);
                 })
                 .child(
                     div()
-                        .style({
-                            let pixels = knob_pixels;
-                            move || {
-                                let thickness = 3.0 * control_scale(pixels.get());
-                                StyleRefinement::default()
-                                    .width(percent(100.0))
-                                    .height(thickness)
-                                    .radius(thickness / 2.0)
-                                    .overflow(Overflow::Hidden)
-                                    .background(Color::rgba(255, 255, 255, 80))
-                            }
+                        .style(move || {
+                            let thickness = 3.0 * control_scale();
+                            StyleRefinement::default()
+                                .width(percent(100.0))
+                                .height(thickness)
+                                .radius(thickness / 2.0)
+                                .overflow(Overflow::Hidden)
+                                .background(Color::rgba(255, 255, 255, 80))
                         })
-                        .child(div().style({
-                            let pixels = knob_pixels;
-                            move || {
-                                let shown = if fill_muted.get() { 0.0 } else { fill.get() };
-                                StyleRefinement::default()
-                                    .width(percent(shown * 100.0))
-                                    .height(3.0 * control_scale(pixels.get()))
-                                    .background(Color::WHITE)
-                            }
+                        .child(div().style(move || {
+                            let shown = if muted.get() { 0.0 } else { volume.get() };
+                            StyleRefinement::default()
+                                .width(percent(shown * 100.0))
+                                .height(3.0 * control_scale())
+                                .background(Color::WHITE)
                         })),
                 )
                 .child(
                     div()
                         .key("video-volume-knob")
                         .overlay()
-                        .place({
-                            let pixels = knob_pixels;
-                            move || {
-                                let shown = if knob_muted.get() { 0.0 } else { knob.get() };
-                                let diameter = 10.0 * control_scale(pixels.get());
-                                knob_point("video-volume", shown, diameter)
-                            }
+                        .place(move || {
+                            let shown = if muted.get() { 0.0 } else { volume.get() };
+                            let diameter = 10.0 * control_scale();
+                            knob_point("video-volume", shown, diameter)
                         })
-                        .style({
-                            let pixels = knob_pixels;
-                            move || {
-                                let diameter = 10.0 * control_scale(pixels.get());
-                                StyleRefinement::default()
-                                    .width(diameter)
-                                    .height(diameter)
-                                    .radius(diameter / 2.0)
-                                    .background(Color::WHITE)
-                                    .pointer_events(PointerEvents::None)
-                            }
+                        .style(move || {
+                            let diameter = 10.0 * control_scale();
+                            StyleRefinement::default()
+                                .width(diameter)
+                                .height(diameter)
+                                .radius(diameter / 2.0)
+                                .background(Color::WHITE)
+                                .pointer_events(PointerEvents::None)
                         }),
                 ),
         )
@@ -734,17 +678,7 @@ fn apply_volume(chrome: &Chrome, level: f32) {
     chrome.muted.set(mute);
 }
 
-fn speaker_mark(
-    muted: Reactive<bool>,
-    volume: Reactive<f32>,
-    pixels: Reactive<(u32, u32)>,
-) -> Element {
-    let silent = muted;
-    let quiet_muted = muted;
-    let quiet_volume = volume;
-    let loud_muted = muted;
-    let loud_volume = volume;
-    let frame = pixels;
+fn speaker_mark(muted: Reactive<bool>, volume: Reactive<f32>) -> Element {
     div()
         .style(
             StyleRefinement::default()
@@ -752,37 +686,31 @@ fn speaker_mark(
                 .justify(Justify::Center),
         )
         .style(move || {
-            let size = 22.0 * control_scale(frame.get());
+            let size = 22.0 * control_scale();
             StyleRefinement::default().width(size).height(size)
         })
-        .child(show(move || silent.get() || volume.get() <= 0.001, {
-            let pixels = pixels;
-            move || speaker_icon("speaker-mute.svg", pixels)
-        }))
+        .child(show(
+            move || muted.get() || volume.get() <= 0.001,
+            || speaker_icon("speaker-mute.svg"),
+        ))
         .child(show(
             move || {
-                !quiet_muted.get() && {
-                    let level = quiet_volume.get();
+                !muted.get() && {
+                    let level = volume.get();
                     level > 0.001 && level < 0.5
                 }
             },
-            {
-                let pixels = pixels;
-                move || speaker_icon("speaker-low.svg", pixels)
-            },
+            || speaker_icon("speaker-low.svg"),
         ))
         .child(show(
-            move || !loud_muted.get() && loud_volume.get() >= 0.5,
-            {
-                let pixels = pixels;
-                move || speaker_icon("speaker-high.svg", pixels)
-            },
+            move || !muted.get() && volume.get() >= 0.5,
+            || speaker_icon("speaker-high.svg"),
         ))
 }
 
-fn speaker_icon(file: &str, pixels: Reactive<(u32, u32)>) -> Element {
+fn speaker_icon(file: &str) -> Element {
     image(format!("{}/assets/{file}", env!("CARGO_MANIFEST_DIR"))).style(move || {
-        let size = 22.0 * control_scale(pixels.get());
+        let size = 22.0 * control_scale();
         StyleRefinement::default().width(size).height(size)
     })
 }
@@ -808,12 +736,10 @@ fn toggle_play(chrome: &Chrome) {
 }
 
 fn scrub_preview(chrome: Chrome) -> Element {
-    let media: Arc<dyn VideoMedia> = chrome.thumb.clone();
-    let source = VideoSource::from_media(media);
     let fraction = chrome.fraction;
     let scrubbing = chrome.scrubbing;
     let thumb_on = chrome.thumb_on;
-    video(source)
+    video(VideoSource::from_media(chrome.thumb))
         .key("video-scrub-preview")
         .fit(ObjectFit::Contain)
         .overlay()
@@ -837,60 +763,37 @@ fn scrub_preview(chrome: Chrome) -> Element {
 }
 
 fn progress(chrome: Chrome) -> Element {
-    let width = chrome.fraction;
-    let buffered = chrome.buffered.clone();
-    let scrub = chrome.clone();
-    let knob = chrome.fraction;
-    let pixels = chrome.pixels;
+    let fraction = chrome.fraction;
+    let buffered = chrome.buffered;
+    let scrub = chrome;
     div()
         .key("video-progress")
         .style(progress_style())
-        .style({
-            let pixels = pixels;
-            move || StyleRefinement::default().height(12.0 * control_scale(pixels.get()))
-        })
+        .style(move || StyleRefinement::default().height(12.0 * control_scale()))
         .on_pointer(move |event| scrub_pointer(&scrub, event.phase, event.button, event.position.x))
-        .child(div().style({
-            let pixels = pixels;
-            move || {
-                let thickness = 3.0 * control_scale(pixels.get());
-                StyleRefinement::default()
-                    .width(percent(100.0))
-                    .height(thickness)
-                    .radius(thickness / 2.0)
-                    .overflow(Overflow::Hidden)
-                    .background(Color::rgba(255, 255, 255, 70))
-            }
+        .child(div().style(move || {
+            let thickness = 3.0 * control_scale();
+            StyleRefinement::default()
+                .width(percent(100.0))
+                .height(thickness)
+                .radius(thickness / 2.0)
+                .overflow(Overflow::Hidden)
+                .background(Color::rgba(255, 255, 255, 70))
         }))
         .child(
             div()
                 .overlay()
-                .place({
-                    let buffered = buffered.clone();
-                    let pixels = pixels;
-                    move || range_point(buffered.get().0, 3.0 * control_scale(pixels.get()))
-                })
-                .style({
-                    let pixels = pixels;
-                    move || {
-                        bar_width_style(buffered.get(), BUFFERED, 3.0 * control_scale(pixels.get()))
-                    }
-                })
+                .place(move || range_point(buffered.get().0, 3.0 * control_scale()))
+                .style(move || bar_width_style(buffered.get(), BUFFERED, 3.0 * control_scale()))
                 .style(StyleRefinement::default().pointer_events(PointerEvents::None)),
         )
         .child(
             div()
                 .overlay()
-                .place({
-                    let pixels = pixels;
-                    move || range_point(0.0, 3.0 * control_scale(pixels.get()))
-                })
-                .style({
-                    let pixels = pixels;
-                    move || {
-                        let played = width.get().clamp(0.0, 100.0);
-                        bar_width_style((0.0, played), RED, 3.0 * control_scale(pixels.get()))
-                    }
+                .place(move || range_point(0.0, 3.0 * control_scale()))
+                .style(move || {
+                    let played = fraction.get().clamp(0.0, 100.0);
+                    bar_width_style((0.0, played), RED, 3.0 * control_scale())
                 })
                 .style(StyleRefinement::default().pointer_events(PointerEvents::None)),
         )
@@ -898,15 +801,12 @@ fn progress(chrome: Chrome) -> Element {
             div()
                 .key("video-playhead")
                 .overlay()
-                .place({
-                    let pixels = pixels;
-                    move || {
-                        let diameter = 12.0 * control_scale(pixels.get());
-                        knob_point("video-progress", knob.get() / 100.0, diameter)
-                    }
+                .place(move || {
+                    let diameter = 12.0 * control_scale();
+                    knob_point("video-progress", fraction.get() / 100.0, diameter)
                 })
                 .style(move || {
-                    let diameter = 12.0 * control_scale(pixels.get());
+                    let diameter = 12.0 * control_scale();
                     StyleRefinement::default()
                         .width(diameter)
                         .height(diameter)
@@ -986,7 +886,6 @@ fn close_menu(chrome: &Chrome) {
 fn settings_menu(chrome: Chrome) -> Element {
     let hover = chrome.over_chrome;
     let page = chrome.page;
-    let pixels = chrome.pixels;
     let qualities = chrome.qualities.len();
     let dismiss = chrome.clone();
     div()
@@ -994,75 +893,59 @@ fn settings_menu(chrome: Chrome) -> Element {
         .overlay()
         .on_hover(move |inside| hover.set(inside))
         .on_dismiss(move |_| close_menu(&dismiss))
-        .place({
-            let page = page;
-            let pixels = pixels;
-            move || {
-                let height = menu_height(page.get(), qualities, pixels.get());
-                menu_origin(height, pixels.get())
-            }
+        .place(move || {
+            let height = menu_height(page.get(), qualities);
+            menu_origin(height)
         })
         .style(menu_style())
-        .style({
-            let page = page;
-            let pixels = pixels;
-            move || menu_box(page.get(), qualities, pixels.get())
-        })
+        .style(move || menu_box(page.get(), qualities))
         .child(menu_pages(chrome))
 }
 
 fn menu_pages(chrome: Chrome) -> Element {
     let page = chrome.page;
     let root = chrome.clone();
-    let branch = chrome;
     if_else(
         move || page.get() == MenuPage::Root,
         move || menu_root(root.clone()),
         move || {
-            let shown = page;
-            let branch = branch.clone();
+            let quality = chrome.clone();
+            let speed = chrome.clone();
             if_else(
-                move || shown.get() == MenuPage::Quality,
-                {
-                    let branch = branch.clone();
-                    move || quality_page(branch.clone())
-                },
-                {
-                    let branch = branch;
-                    move || speed_page(branch.clone())
-                },
+                move || page.get() == MenuPage::Quality,
+                move || quality_page(quality.clone()),
+                move || speed_page(speed.clone()),
             )
         },
     )
 }
 
 fn menu_root(chrome: Chrome) -> Element {
+    let page = chrome.page;
+    let rate = chrome.rate;
     let mut rows = Vec::new();
     if !chrome.qualities.is_empty() {
-        let open = chrome.clone();
-        let caption = chrome.clone();
+        let caption = chrome;
         rows.push(menu_link(
             "video-menu-quality",
             "Quality",
             move || quality_caption(&caption),
-            move |_| open.page.set(MenuPage::Quality),
+            move |_| page.set(MenuPage::Quality),
         ));
     }
-    let open = chrome.clone();
-    let caption = chrome;
     rows.push(menu_link(
         "video-menu-speed",
         "Speed",
-        move || speed_label(caption.rate.get()),
-        move |_| open.page.set(MenuPage::Speed),
+        move || speed_label(rate.get()),
+        move |_| page.set(MenuPage::Speed),
     ));
     fragment(rows)
 }
 
 fn quality_page(chrome: Chrome) -> Element {
-    let back = chrome.clone();
+    let page = chrome.page;
     let mut rows = vec![
-        menu_back("Quality", move |_| back.page.set(MenuPage::Root)),
+        menu_back("Quality", move |_| page.set(MenuPage::Root)),
         quality_row(chrome.clone(), None, "Auto".to_owned()),
     ];
     for quality in chrome.qualities.clone() {
@@ -1073,8 +956,8 @@ fn quality_page(chrome: Chrome) -> Element {
 }
 
 fn speed_page(chrome: Chrome) -> Element {
-    let back = chrome.clone();
-    let mut rows = vec![menu_back("Speed", move |_| back.page.set(MenuPage::Root))];
+    let page = chrome.page;
+    let mut rows = vec![menu_back("Speed", move |_| page.set(MenuPage::Root))];
     for speed in SPEEDS {
         rows.push(speed_row(chrome.clone(), speed));
     }
@@ -1201,11 +1084,7 @@ fn menu_row_style() -> StyleRefinement {
         .radius(4.0)
 }
 
-fn icon_button(
-    key: &str,
-    pixels: Reactive<(u32, u32)>,
-    on_click: impl FnMut(&cappy_core::ClickEvent) + 'static,
-) -> Element {
+fn icon_button(key: &str, on_click: impl FnMut(&cappy_core::ClickEvent) + 'static) -> Element {
     div()
         .key(key.to_owned())
         .style(
@@ -1215,7 +1094,7 @@ fn icon_button(
                 .cursor(CursorIcon::Pointer),
         )
         .style(move || {
-            let scale = control_scale(pixels.get());
+            let scale = control_scale();
             StyleRefinement::default()
                 .height(32.0 * scale)
                 .padding_x(6.0 * scale)
@@ -1268,47 +1147,46 @@ fn knob_point(key: &str, fraction: f32, diameter: f32) -> Point {
 }
 
 fn arm_clock(chrome: Chrome) {
-    let follow = chrome.clone();
     Context::current().timeout("video-stage", Duration::from_millis(200), move || {
-        let duration = follow.source.duration();
-        let now = follow.source.presented();
-        let ranges = follow.source.buffered();
+        let duration = chrome.source.duration();
+        let now = chrome.source.presented();
+        let ranges = chrome.source.buffered();
         let (start, end) = ranges
             .first()
             .copied()
             .unwrap_or((Duration::ZERO, Duration::ZERO));
-        follow.buffered.set((
+        chrome.buffered.set((
             played_percent(start, duration),
             played_percent(end, duration),
         ));
-        if !follow.scrubbing.get() {
-            follow.label.set(clock_text(now, duration));
-            follow.fraction.set(played_percent(now, duration));
-            let playing = follow.source.playing();
-            follow.playing.set(playing);
-            follow
+        if !chrome.scrubbing.get() {
+            chrome.label.set(clock_text(now, duration));
+            chrome.fraction.set(played_percent(now, duration));
+            let playing = chrome.source.playing();
+            chrome.playing.set(playing);
+            chrome
                 .action
                 .set(if playing { PAUSE } else { PLAY }.to_owned());
-            if !follow.vol_drag.get() {
-                follow.muted.set(follow.source.muted());
+            if !chrome.vol_drag.get() {
+                chrome.muted.set(chrome.source.muted());
             }
             let fullscreen = Context::current().is_fullscreen();
-            if follow.fill.get() != fullscreen {
-                follow.fill.set(fullscreen);
-                follow
+            if chrome.fill.get() != fullscreen {
+                chrome.fill.set(fullscreen);
+                chrome
                     .full_label
                     .set(if fullscreen { FIT } else { FULL }.to_owned());
             }
-            if let Some(size) = follow.source.pixel_size()
-                && follow.pixels.get() != size
+            if let Some(size) = chrome.source.pixel_size()
+                && chrome.pixels.get() != size
             {
-                follow.pixels.set(size);
+                chrome.pixels.set(size);
             }
         }
-        follow
+        chrome
             .cue
-            .set(follow.source.cue_at(now).unwrap_or_default());
-        arm_clock(follow);
+            .set(chrome.source.cue_at(now).unwrap_or_default());
+        arm_clock(chrome);
     });
 }
 
@@ -1356,14 +1234,14 @@ fn menu_rows(page: MenuPage, qualities: usize) -> f32 {
 }
 
 /// Room above the bar, inside the player.
-fn menu_room(pixels: (u32, u32)) -> f32 {
+fn menu_room() -> f32 {
     let player = stage_rect();
-    (player.height - bar_height(pixels) - MENU_INSET).max(0.0)
+    (player.height - bar_height() - MENU_INSET).max(0.0)
 }
 
-fn menu_height(page: MenuPage, qualities: usize, pixels: (u32, u32)) -> f32 {
+fn menu_height(page: MenuPage, qualities: usize) -> f32 {
     let natural = menu_rows(page, qualities);
-    let room = menu_room(pixels);
+    let room = menu_room();
     if room <= 0.0 {
         return natural;
     }
@@ -1378,7 +1256,7 @@ fn stage_rect() -> Rect {
 
 /// Windowed players stay at 1. Larger ones grow with the log of the short side,
 /// then stop, so fullscreen controls stay a moderate size at every resolution.
-fn control_scale(_pixels: (u32, u32)) -> f32 {
+fn control_scale() -> f32 {
     let player = stage_rect();
     control_scale_for(player.width.min(player.height))
 }
@@ -1391,39 +1269,39 @@ fn control_scale_for(short: f32) -> f32 {
     grown.min(CONTROL_SCALE_MAX)
 }
 
-fn bar_height(pixels: (u32, u32)) -> f32 {
-    BAR_HEIGHT * control_scale(pixels)
+fn bar_height() -> f32 {
+    BAR_HEIGHT * control_scale()
 }
 
-fn bar_origin(pixels: (u32, u32)) -> Point {
+fn bar_origin() -> Point {
     let player = stage_rect();
     Point::new(
         player.x,
-        (player.y + player.height - bar_height(pixels)).max(player.y),
+        (player.y + player.height - bar_height()).max(player.y),
     )
 }
 
-fn menu_origin(height: f32, pixels: (u32, u32)) -> Point {
+fn menu_origin(height: f32) -> Point {
     let player = stage_rect();
     let width = player.width.min(MENU_WIDTH);
     Point::new(
         player.x + player.width - width,
-        player.y + player.height - bar_height(pixels) - height,
+        player.y + player.height - bar_height() - height,
     )
 }
 
-fn bar_box(pixels: (u32, u32)) -> StyleRefinement {
-    let scale = control_scale(pixels);
+fn bar_box() -> StyleRefinement {
+    let scale = control_scale();
     StyleRefinement::default()
         .width(stage_rect().width)
         .height(BAR_HEIGHT * scale)
         .font_size(13.0 * scale)
 }
 
-fn menu_box(page: MenuPage, qualities: usize, pixels: (u32, u32)) -> StyleRefinement {
+fn menu_box(page: MenuPage, qualities: usize) -> StyleRefinement {
     StyleRefinement::default()
         .width(stage_rect().width.min(MENU_WIDTH))
-        .height(menu_height(page, qualities, pixels))
+        .height(menu_height(page, qualities))
         .overflow_x(Overflow::Hidden)
         .overflow_y(Overflow::Auto)
 }
