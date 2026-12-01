@@ -30,12 +30,12 @@ impl Component for VideoTab {
                     class = ThemeClass::Muted,
                 )
                 div(class = Class::SourceBar, key = "video-sources") {
-                    for (clip in :catalog, key = clip.locator) {
+                    for (clip in catalog, key = clip.locator) {
                         { source_link(playing, reactive(clip)) }
                     }
                 }
                 div(key = "video-player") {
-                    for (clip in :shown, key = clip.locator) {
+                    for (clip in shown, key = clip.locator) {
                         { cappy_video::player(clip.with(|row| row.locator.clone())) }
                     }
                 }

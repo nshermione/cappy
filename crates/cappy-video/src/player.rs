@@ -10,7 +10,7 @@ use cappy_core::{
     FlexDirection, IntoElement, Justify, Listener, Motion, ObjectFit, Overflow, Point,
     PointerButton, PointerEvents, PointerPhase, PropInput, Reactive, Rect, RetirePlaceholder,
     SoundBus, StyleRefinement, VideoMedia, VideoPicture, VideoQuality, VideoSource, YuvPlanes, div,
-    fragment, if_else, image, on_mounted, percent, reactive, select, show, text, video, when,
+    fragment, if_else, image, on_mounted, percent, reactive, show, text, video, when,
 };
 use cappy_dsl::element;
 
@@ -168,20 +168,26 @@ impl Component for Player {
         let controls = self.controls;
         element! {
             div(key = "video-open", class = Class::Column) {
-                { select(phase, move |phase| match phase {
-                    Opened::Waiting => waiting_stage(),
-                    Opened::Failed(error) => text(error).key("video-error"),
-                    Opened::Ready(_) => match opened.get_untracked() {
-                        Some(Ok(source)) => Stage {
-                            source,
-                            fill,
-                            controls,
-                        }
-                        .into_element(),
-                        Some(Err(error)) => text(error).key("video-error"),
-                        None => waiting_stage(),
-                    },
-                }) }
+                select (phase) {
+                    Opened::Waiting => {
+                        { waiting_stage() }
+                    }
+                    Opened::Failed(error) => {
+                        text(error, key = "video-error")
+                    }
+                    Opened::Ready(_) => {
+                        { match opened.get_untracked() {
+                            Some(Ok(source)) => Stage {
+                                source,
+                                fill,
+                                controls,
+                            }
+                            .into_element(),
+                            Some(Err(error)) => text(error).key("video-error"),
+                            None => waiting_stage(),
+                        } }
+                    }
+                }
             }
         }
         .style(shell_style())
@@ -917,11 +923,19 @@ fn menu_pages(chrome: Chrome) -> Element {
     let root = chrome.clone();
     let quality = chrome.clone();
     let speed = chrome;
-    select(page, move |page| match page {
-        MenuPage::Root => menu_root(root.clone()),
-        MenuPage::Quality => quality_page(quality.clone()),
-        MenuPage::Speed => speed_page(speed.clone()),
-    })
+    element! {
+        select (page) {
+            MenuPage::Root => {
+                { menu_root(root.clone()) }
+            }
+            MenuPage::Quality => {
+                { quality_page(quality.clone()) }
+            }
+            MenuPage::Speed => {
+                { speed_page(speed.clone()) }
+            }
+        }
+    }
 }
 
 fn menu_root(chrome: Chrome) -> Element {

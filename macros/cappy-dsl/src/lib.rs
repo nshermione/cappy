@@ -43,16 +43,26 @@ pub use cappy_macros::{slot_self, ui_closure};
 /// - `{ expression }` embeds anything that implements [`IntoElement`](cappy_core::IntoElement):
 ///   an element, a component, or a builder. `{ ..iterator }` embeds every item it yields. A
 ///   function that returns one of those is written here, not as `name(...)`.
-/// - `show (:cond) { ... }` keeps its nodes and hides them while `cond` is false.
-/// - `if (:cond) { ... } else { ... }` disposes the branch that is not selected, including
-///   nested `show`, `if` and `for`. `else` may be omitted or written `else if`.
-/// - `for (item in :list, key = item.field) { ... }` repeats the block, keeping a row when its
-///   key stays. `item` in the block is the row signal.
-/// - `show`, `if` and `for` build their elements in a `'static` closure. Signals those closures
-///   read belong to the runtime [`Application::new`](cappy_core::Application::new) installed on
-///   this thread.
-/// - `slot(field)` stays outside `show`, `if` and `for`. A parent fills slots before mount, and
-///   those blocks build their contents at mount.
+/// - `show (cond) { ... }` keeps its nodes and hides them while `cond` is false.
+///   `cond` is a bool [`Signal`](cappy_core::Signal) or [`Reactive`](cappy_core::Reactive).
+///   `show (:expr) { ... }` watches an expression instead.
+/// - `when (cond) { ... }` mounts while `cond` is true and disposes those nodes when it is false.
+///   `when (:expr)` watches an expression. There is no `else`.
+/// - `if (cond) { ... } else { ... }` disposes the branch that is not selected, including
+///   nested `show`, `when`, `select`, `if` and `for`. `else` may be omitted or written `else if`.
+///   `cond` is a bool signal or reactive. `if (:expr)` watches an expression.
+/// - `select (value) { Pat => { ... } ... }` mounts the matching arm and disposes it when `value`
+///   changes. `value` is a signal or reactive. `select (name in source)` binds that key as `name`.
+///   `select (name in :expr)` and `select (:expr)` watch an expression. An arm's `{ ... }` is an
+///   element body. Pattern bindings are in scope there.
+/// - `for (item in list, key = item.field) { ... }` repeats the block, keeping a row when its
+///   key stays. `list` is a signal or reactive of the rows. `for (item in :expr, ...)` watches an
+///   expression that returns the list. `item` in the block is the row signal.
+/// - `show`, `when`, `if`, `select` and `for` build their elements in a `'static` closure. Signals
+///   those closures read belong to the runtime [`Application::new`](cappy_core::Application::new)
+///   installed on this thread.
+/// - `slot(field)` stays outside `show`, `when`, `if`, `select` and `for`. A parent fills slots
+///   before mount, and those blocks build their contents at mount.
 ///
 /// `element! { div() }` before [`Application::new`](cappy_core::Application::new) panics when a
 /// node allocates a signal. Builders that allocate nothing do not.
@@ -60,8 +70,8 @@ pub use cappy_macros::{slot_self, ui_closure};
 /// Every `field = value` calls the builder method `field(value)`. A leading `:` makes the value
 /// reactive: `:field = value` calls `field(Dynamic(move || value))` and the content `:value`
 /// calls `name(Dynamic(move || value))`, so the value is recomputed whenever a signal it reads
-/// changes. `self.field` inside that expression, and inside `show`, `if` and `for`, is copied
-/// out before the closure. The setter must accept [`Dynamic`](cappy_core::Dynamic), as `text`, `class`
+/// changes. `self.field` inside that expression, and inside `show`, `when`, `if`, `select` and
+/// `for`, is copied out before the closure. The setter must accept [`Dynamic`](cappy_core::Dynamic), as `text`, `class`
 /// and `style` do.
 ///
 /// `text` and `input` share `value`. `value = "hello"` is static. `:value = "hello"` or
@@ -86,10 +96,16 @@ macro_rules! element {
 #[macro_export]
 macro_rules! __ui_node {
     (show ( : $cond:expr ) { $($body:tt)* } $(,)?) => {
-        $crate::__ui_show_expr!(: $cond ; $($body)*)
+        $crate::__ui_show_expr!(closure $cond ; $($body)*)
     };
     (show ( $cond:expr ) { $($body:tt)* } $(,)?) => {
-        $crate::__ui_show_expr!(: $cond ; $($body)*)
+        $crate::__ui_show_expr!(handle $cond ; $($body)*)
+    };
+    (when ( : $cond:expr ) { $($body:tt)* } $(,)?) => {
+        $crate::__ui_when_expr!(closure $cond ; $($body)*)
+    };
+    (when ( $cond:expr ) { $($body:tt)* } $(,)?) => {
+        $crate::__ui_when_expr!(handle $cond ; $($body)*)
     };
     (if ( : $cond:expr ) { $($then:tt)* } $($rest:tt)*) => {
         $crate::__ui_if_root!(
@@ -100,16 +116,34 @@ macro_rules! __ui_node {
     };
     (if ( $cond:expr ) { $($then:tt)* } $($rest:tt)*) => {
         $crate::__ui_if_root!(
-            $crate::ui_closure!(move || $cond) ;
+            $cond ;
             $crate::__ui_view!(move || $crate::__ui_fragment!($($then)*)) ;
             $($rest)*
         )
     };
+    (select ( $name:ident in : $source:expr ) { $($body:tt)* } $(,)?) => {
+        $crate::__ui_select!($name ; $crate::ui_closure!(move || $source) ; $($body)*)
+    };
+    (select ( $name:ident in $source:expr ) { $($body:tt)* } $(,)?) => {
+        $crate::__ui_select!($name ; $source ; $($body)*)
+    };
+    (select ( : $source:expr ) { $($body:tt)* } $(,)?) => {
+        $crate::__ui_select!(__cappy_key ; $crate::ui_closure!(move || $source) ; $($body)*)
+    };
+    (select ( $name:ident ) { $($body:tt)* } $(,)?) => {
+        $crate::__ui_select!($name ; $name ; $($body)*)
+    };
     (for ( $item:ident in : $source:expr , key = $key:ident . $($field:ident).+ ) { $($body:tt)* } $(,)?) => {
-        $crate::__ui_for_expr!($item ; $source ; $key ; path $($field).+ ; $($body)*)
+        $crate::__ui_for_expr!(expr ; $source ; $item ; $key ; path $($field).+ ; $($body)*)
     };
     (for ( $item:ident in : $source:expr , key = $key:ident ) { $($body:tt)* } $(,)?) => {
-        $crate::__ui_for_expr!($item ; $source ; $key ; self ; $($body)*)
+        $crate::__ui_for_expr!(expr ; $source ; $item ; $key ; self ; $($body)*)
+    };
+    (for ( $item:ident in $source:expr , key = $key:ident . $($field:ident).+ ) { $($body:tt)* } $(,)?) => {
+        $crate::__ui_for_expr!(handle ; $source ; $item ; $key ; path $($field).+ ; $($body)*)
+    };
+    (for ( $item:ident in $source:expr , key = $key:ident ) { $($body:tt)* } $(,)?) => {
+        $crate::__ui_for_expr!(handle ; $source ; $item ; $key ; self ; $($body)*)
     };
     ($ctor:ident ( $field:ident , ) { $($child_body:tt)* } $(,)?) => {
         $crate::__ui_slot_expr!($ctor ; $field ; [ $($child_body)* ])
@@ -506,11 +540,19 @@ macro_rules! __ui_collect {
         $crate::__ui_collect!($nodes ; $($rest)*)
     };
     ($nodes:ident ; show ( : $cond:expr ) { $($body:tt)* } $($rest:tt)*) => {
-        $nodes.push($crate::__ui_show_expr!(: $cond ; $($body)*));
+        $nodes.push($crate::__ui_show_expr!(closure $cond ; $($body)*));
         $crate::__ui_collect!($nodes ; $($rest)*)
     };
     ($nodes:ident ; show ( $cond:expr ) { $($body:tt)* } $($rest:tt)*) => {
-        $nodes.push($crate::__ui_show_expr!(: $cond ; $($body)*));
+        $nodes.push($crate::__ui_show_expr!(handle $cond ; $($body)*));
+        $crate::__ui_collect!($nodes ; $($rest)*)
+    };
+    ($nodes:ident ; when ( : $cond:expr ) { $($body:tt)* } $($rest:tt)*) => {
+        $nodes.push($crate::__ui_node!(when ( : $cond ) { $($body)* }));
+        $crate::__ui_collect!($nodes ; $($rest)*)
+    };
+    ($nodes:ident ; when ( $cond:expr ) { $($body:tt)* } $($rest:tt)*) => {
+        $nodes.push($crate::__ui_node!(when ( $cond ) { $($body)* }));
         $crate::__ui_collect!($nodes ; $($rest)*)
     };
     ($nodes:ident ; if ( : $cond:expr ) { $($then:tt)* } $($rest:tt)*) => {
@@ -524,17 +566,41 @@ macro_rules! __ui_collect {
     ($nodes:ident ; if ( $cond:expr ) { $($then:tt)* } $($rest:tt)*) => {
         $crate::__ui_if_chain!(
             @start $nodes ;
-            $crate::ui_closure!(move || $cond) ;
+            $cond ;
             $crate::__ui_view!(move || $crate::__ui_fragment!($($then)*)) ;
             $($rest)*
         )
     };
+    ($nodes:ident ; select ( $name:ident in : $source:expr ) { $($body:tt)* } $($rest:tt)*) => {
+        $nodes.push($crate::__ui_node!(select ( $name in : $source ) { $($body)* }));
+        $crate::__ui_collect!($nodes ; $($rest)*)
+    };
+    ($nodes:ident ; select ( $name:ident in $source:expr ) { $($body:tt)* } $($rest:tt)*) => {
+        $nodes.push($crate::__ui_node!(select ( $name in $source ) { $($body)* }));
+        $crate::__ui_collect!($nodes ; $($rest)*)
+    };
+    ($nodes:ident ; select ( : $source:expr ) { $($body:tt)* } $($rest:tt)*) => {
+        $nodes.push($crate::__ui_node!(select ( : $source ) { $($body)* }));
+        $crate::__ui_collect!($nodes ; $($rest)*)
+    };
+    ($nodes:ident ; select ( $name:ident ) { $($body:tt)* } $($rest:tt)*) => {
+        $nodes.push($crate::__ui_node!(select ( $name ) { $($body)* }));
+        $crate::__ui_collect!($nodes ; $($rest)*)
+    };
     ($nodes:ident ; for ( $item:ident in : $source:expr , key = $key:ident . $($field:ident).+ ) { $($body:tt)* } $($rest:tt)*) => {
-        $nodes.push($crate::__ui_for_expr!($item ; $source ; $key ; path $($field).+ ; $($body)*));
+        $nodes.push($crate::__ui_node!(for ( $item in : $source , key = $key . $($field).+ ) { $($body)* }));
         $crate::__ui_collect!($nodes ; $($rest)*)
     };
     ($nodes:ident ; for ( $item:ident in : $source:expr , key = $key:ident ) { $($body:tt)* } $($rest:tt)*) => {
-        $nodes.push($crate::__ui_for_expr!($item ; $source ; $key ; self ; $($body)*));
+        $nodes.push($crate::__ui_node!(for ( $item in : $source , key = $key ) { $($body)* }));
+        $crate::__ui_collect!($nodes ; $($rest)*)
+    };
+    ($nodes:ident ; for ( $item:ident in $source:expr , key = $key:ident . $($field:ident).+ ) { $($body:tt)* } $($rest:tt)*) => {
+        $nodes.push($crate::__ui_node!(for ( $item in $source , key = $key . $($field).+ ) { $($body)* }));
+        $crate::__ui_collect!($nodes ; $($rest)*)
+    };
+    ($nodes:ident ; for ( $item:ident in $source:expr , key = $key:ident ) { $($body:tt)* } $($rest:tt)*) => {
+        $nodes.push($crate::__ui_node!(for ( $item in $source , key = $key ) { $($body)* }));
         $crate::__ui_collect!($nodes ; $($rest)*)
     };
     ($nodes:ident ; $ctor:ident ( $field:ident ) { $($children:tt)* } $($rest:tt)*) => {
@@ -588,7 +654,7 @@ macro_rules! __ui_fragment {
     }};
 }
 
-/// Element closure for `show` and `if`.
+/// Element closure for `show`, `when`, and `if`.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __ui_view {
@@ -600,9 +666,15 @@ macro_rules! __ui_view {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __ui_show_expr {
-    (: $cond:expr ; $($body:tt)*) => {
+    (closure $cond:expr ; $($body:tt)*) => {
         $crate::__private::show(
             $crate::ui_closure!(move || $cond),
+            $crate::__ui_view!(move || $crate::__ui_fragment!($($body)*)),
+        )
+    };
+    (handle $cond:expr ; $($body:tt)*) => {
+        $crate::__private::show(
+            $cond,
             $crate::__ui_view!(move || $crate::__ui_fragment!($($body)*)),
         )
     };
@@ -610,29 +682,148 @@ macro_rules! __ui_show_expr {
 
 #[doc(hidden)]
 #[macro_export]
+macro_rules! __ui_when_expr {
+    (closure $cond:expr ; $($body:tt)*) => {
+        $crate::__private::when(
+            $crate::ui_closure!(move || $cond),
+            $crate::__ui_view!(move || $crate::__ui_fragment!($($body)*)),
+        )
+    };
+    (handle $cond:expr ; $($body:tt)*) => {
+        $crate::__private::when(
+            $cond,
+            $crate::__ui_view!(move || $crate::__ui_fragment!($($body)*)),
+        )
+    };
+}
+
+/// `select` arms. A bare source is the signal or reactive. `:` watches an expression.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __ui_select {
+    ($key:ident ; $read:expr ; $($body:tt)*) => {
+        $crate::__ui_select_arms!(@go $read ; $key ; $($body)*)
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __ui_select_arms {
+    (@go $read:expr ; $key:ident ; $($body:tt)*) => {
+        $crate::__ui_select_arms!(@arm $read ; $key ; [] $($body)*)
+    };
+    (@arm $read:expr ; $key:ident ; [ $($arms:tt)* ]) => {
+        $crate::__private::select(
+            $read,
+            $crate::ui_closure!(move |$key| match $key {
+                $($arms)*
+            }),
+        )
+    };
+    (@arm $read:expr ; $key:ident ; [ $($arms:tt)* ] , $($rest:tt)*) => {
+        $crate::__ui_select_arms!(@arm $read ; $key ; [ $($arms)* ] $($rest)*)
+    };
+    (@arm $read:expr ; $key:ident ; [ $($arms:tt)* ] $($rest:tt)+) => {
+        $crate::__ui_select_arms!(@pat $read ; $key ; [ $($arms)* ] [] $($rest)*)
+    };
+    (
+        @pat $read:expr ; $key:ident ; [ $($arms:tt)* ] [ $($pat:tt)* ] => { $($body:tt)* }
+        $($rest:tt)*
+    ) => {
+        $crate::__ui_select_arms!(
+            @arm $read ; $key ;
+            [ $($arms)* $($pat)* => $crate::__ui_fragment!($($body)*), ]
+            $($rest)*
+        )
+    };
+    (
+        @pat $read:expr ; $key:ident ; [ $($arms:tt)* ] [ $($pat:tt)* ] $next:tt $($rest:tt)*
+    ) => {
+        $crate::__ui_select_arms!(
+            @pat $read ; $key ;
+            [ $($arms)* ]
+            [ $($pat)* $next ]
+            $($rest)*
+        )
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
 macro_rules! __ui_for_expr {
-    ($item:ident ; $source:expr ; $key:ident ; self ; $($body:tt)*) => {
-        $crate::__private::for_each(
+    (handle ; $source:expr ; $item:ident ; $key:ident ; self ; $($body:tt)*) => {
+        $crate::__ui_for_each!(
             $crate::ui_closure!(move |visit| {
                 $source.with(|list| {
                     for item in list.iter() {
                         visit(item);
                     }
                 });
-            }),
+            }) ;
+            $item ;
+            $key ;
+            self ;
+            $($body)*
+        )
+    };
+    (handle ; $source:expr ; $item:ident ; $key:ident ; path $($field:ident).+ ; $($body:tt)*) => {
+        $crate::__ui_for_each!(
+            $crate::ui_closure!(move |visit| {
+                $source.with(|list| {
+                    for item in list.iter() {
+                        visit(item);
+                    }
+                });
+            }) ;
+            $item ;
+            $key ;
+            path $($field).+ ;
+            $($body)*
+        )
+    };
+    (expr ; $source:expr ; $item:ident ; $key:ident ; self ; $($body:tt)*) => {
+        $crate::__ui_for_each!(
+            $crate::ui_closure!(move |visit| {
+                let __cappy_list = $source;
+                for item in __cappy_list.iter() {
+                    visit(item);
+                }
+            }) ;
+            $item ;
+            $key ;
+            self ;
+            $($body)*
+        )
+    };
+    (expr ; $source:expr ; $item:ident ; $key:ident ; path $($field:ident).+ ; $($body:tt)*) => {
+        $crate::__ui_for_each!(
+            $crate::ui_closure!(move |visit| {
+                let __cappy_list = $source;
+                for item in __cappy_list.iter() {
+                    visit(item);
+                }
+            }) ;
+            $item ;
+            $key ;
+            path $($field).+ ;
+            $($body)*
+        )
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __ui_for_each {
+    ($read:expr ; $item:ident ; $key:ident ; self ; $($body:tt)*) => {
+        $crate::__private::for_each(
+            $read,
             |$key| $key,
             $crate::ui_closure!(move |$item| $crate::__ui_fragment!($($body)*)),
         )
     };
-    ($item:ident ; $source:expr ; $key:ident ; path $($field:ident).+ ; $($body:tt)*) => {
+    ($read:expr ; $item:ident ; $key:ident ; path $($field:ident).+ ; $($body:tt)*) => {
         $crate::__private::for_each(
-            $crate::ui_closure!(move |visit| {
-                $source.with(|list| {
-                    for item in list.iter() {
-                        visit(item);
-                    }
-                });
-            }),
+            $read,
             |$key| &$key$(.$field)+,
             $crate::ui_closure!(move |$item| $crate::__ui_fragment!($($body)*)),
         )
@@ -679,7 +870,7 @@ macro_rules! __ui_if_chain {
         $crate::__ui_if_chain!(
             @more $nodes ;
             [$($frames)* {
-                $crate::ui_closure!(move || $cond) ;
+                $cond ;
                 $crate::__ui_view!(move || $crate::__ui_fragment!($($body)*))
             }] ;
             $($rest)*
@@ -803,6 +994,48 @@ macro_rules! __ui_slot_children {
             $($rest)*
         )
     };
+    ($parent:expr ; $type:ident $(:: $segment:ident)* ; when ( : $cond:expr ) { $($body:tt)* } $($rest:tt)*) => {
+        $crate::__ui_slot_children!(
+            $parent.place_child($crate::__ui_node!(when ( : $cond ) { $($body)* })) ;
+            $type $(:: $segment)* ;
+            $($rest)*
+        )
+    };
+    ($parent:expr ; $type:ident $(:: $segment:ident)* ; when ( $cond:expr ) { $($body:tt)* } $($rest:tt)*) => {
+        $crate::__ui_slot_children!(
+            $parent.place_child($crate::__ui_node!(when ( $cond ) { $($body)* })) ;
+            $type $(:: $segment)* ;
+            $($rest)*
+        )
+    };
+    ($parent:expr ; $type:ident $(:: $segment:ident)* ; select ( $name:ident in : $source:expr ) { $($body:tt)* } $($rest:tt)*) => {
+        $crate::__ui_slot_children!(
+            $parent.place_child($crate::__ui_node!(select ( $name in : $source ) { $($body)* })) ;
+            $type $(:: $segment)* ;
+            $($rest)*
+        )
+    };
+    ($parent:expr ; $type:ident $(:: $segment:ident)* ; select ( $name:ident in $source:expr ) { $($body:tt)* } $($rest:tt)*) => {
+        $crate::__ui_slot_children!(
+            $parent.place_child($crate::__ui_node!(select ( $name in $source ) { $($body)* })) ;
+            $type $(:: $segment)* ;
+            $($rest)*
+        )
+    };
+    ($parent:expr ; $type:ident $(:: $segment:ident)* ; select ( : $source:expr ) { $($body:tt)* } $($rest:tt)*) => {
+        $crate::__ui_slot_children!(
+            $parent.place_child($crate::__ui_node!(select ( : $source ) { $($body)* })) ;
+            $type $(:: $segment)* ;
+            $($rest)*
+        )
+    };
+    ($parent:expr ; $type:ident $(:: $segment:ident)* ; select ( $name:ident ) { $($body:tt)* } $($rest:tt)*) => {
+        $crate::__ui_slot_children!(
+            $parent.place_child($crate::__ui_node!(select ( $name ) { $($body)* })) ;
+            $type $(:: $segment)* ;
+            $($rest)*
+        )
+    };
     ($parent:expr ; $type:ident $(:: $segment:ident)* ; for ( $item:ident in : $source:expr , key = $key:ident . $($field:ident).+ ) { $($body:tt)* } $($rest:tt)*) => {
         $crate::__ui_slot_children!(
             $parent.place_child($crate::__ui_node!(for ( $item in : $source , key = $key . $($field).+ ) { $($body)* })) ;
@@ -813,6 +1046,20 @@ macro_rules! __ui_slot_children {
     ($parent:expr ; $type:ident $(:: $segment:ident)* ; for ( $item:ident in : $source:expr , key = $key:ident ) { $($body:tt)* } $($rest:tt)*) => {
         $crate::__ui_slot_children!(
             $parent.place_child($crate::__ui_node!(for ( $item in : $source , key = $key ) { $($body)* })) ;
+            $type $(:: $segment)* ;
+            $($rest)*
+        )
+    };
+    ($parent:expr ; $type:ident $(:: $segment:ident)* ; for ( $item:ident in $source:expr , key = $key:ident . $($field:ident).+ ) { $($body:tt)* } $($rest:tt)*) => {
+        $crate::__ui_slot_children!(
+            $parent.place_child($crate::__ui_node!(for ( $item in $source , key = $key . $($field).+ ) { $($body)* })) ;
+            $type $(:: $segment)* ;
+            $($rest)*
+        )
+    };
+    ($parent:expr ; $type:ident $(:: $segment:ident)* ; for ( $item:ident in $source:expr , key = $key:ident ) { $($body:tt)* } $($rest:tt)*) => {
+        $crate::__ui_slot_children!(
+            $parent.place_child($crate::__ui_node!(for ( $item in $source , key = $key ) { $($body)* })) ;
             $type $(:: $segment)* ;
             $($rest)*
         )

@@ -1,6 +1,6 @@
 use cappy_core::{
-    Application, Color, ColorToken, Component, Context, Element, FrameInput, Radius, Space,
-    StyleRefinement, Theme, Ui, div, text,
+    Application, Color, ColorToken, Component, Context, Element, FrameInput, Radius, Reactive,
+    Space, StyleRefinement, Theme, Ui, div, text,
 };
 use cappy_dsl::{element, style};
 
@@ -393,8 +393,11 @@ fn control_flow_macros_mount_show_if_and_for() {
                         .key("state")
                     }}
                 }
-                for (item in :items_source, key = item.id) {
+                for (item in items_source, key = item.id) {
                     text(:item.with(|row| row.title.clone()), key = "row")
+                }
+                for (item in :items.get(), key = item.id) {
+                    text(:item.with(|row| row.title.clone()), key = "expr-row")
                 }
             }
         },
@@ -402,6 +405,7 @@ fn control_flow_macros_mount_show_if_and_for() {
     assert_eq!(text_of(&ui, "panel").as_deref(), Some("open true"));
     assert_eq!(text_of(&ui, "state").as_deref(), Some("no"));
     assert_eq!(text_of(&ui, "row").as_deref(), Some("row"));
+    assert_eq!(text_of(&ui, "expr-row").as_deref(), Some("row"));
 
     mode.set(1);
     ui.update(VIEWPORT);
@@ -422,6 +426,7 @@ fn control_flow_macros_mount_show_if_and_for() {
     }]);
     ui.update(VIEWPORT);
     assert_eq!(text_of(&ui, "row").as_deref(), Some("next"));
+    assert_eq!(text_of(&ui, "expr-row").as_deref(), Some("next"));
 }
 
 #[derive(Clone)]
@@ -472,7 +477,7 @@ fn deferred_blocks_receive_the_callers_context() {
                 show (:shown.get()) {
                     { marked() }
                 }
-                for (item in :rows, key = item) {
+                for (item in rows, key = item) {
                     Mark(key = "mark-row")
                     text(:item.get(), key = "row-text")
                 }
@@ -490,6 +495,86 @@ fn deferred_blocks_receive_the_callers_context() {
     assert_eq!(text_of(&ui, "helper").as_deref(), Some("helper"));
     assert_eq!(text_of(&ui, "mark-row").as_deref(), Some("mark"));
     assert_eq!(text_of(&ui, "row-text").as_deref(), Some("row"));
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Left,
+    Right,
+}
+
+/// A bare condition is the signal. `:` watches an expression. `select` arms dispose on a new key.
+#[test]
+fn when_and_select_follow_a_reactive_or_an_expression() {
+    let cx = context();
+    let shown = cx.reactive(true);
+    let page = cx.reactive(0_i32);
+    let title = cx.reactive(String::from("ada"));
+    let side = Reactive::new(Side::Left);
+    let mut ui = mounted(
+        &cx,
+        element! {
+            div(key = "root") {
+                show (shown) {
+                    text("kept", key = "show-handle")
+                }
+                when (shown) {
+                    text("yes", key = "when-handle")
+                }
+                when (: shown.get()) {
+                    text("yes", key = "when-expr")
+                }
+                if (shown) {
+                    text("then", key = "if-handle")
+                } else {
+                    text("else", key = "if-handle")
+                }
+                select (page) {
+                    0 | 1 => {
+                        text("low", key = "page")
+                    }
+                    _ => {
+                        text("high", key = "page")
+                    }
+                }
+                select (label in title) {
+                    value => {
+                        text(value, key = "who")
+                    }
+                }
+                select (name in : match side.get() {
+                    Side::Left => "left",
+                    Side::Right => "right",
+                }) {
+                    label => {
+                        text(label, key = "side")
+                    }
+                }
+            }
+        },
+    );
+
+    assert_eq!(text_of(&ui, "show-handle").as_deref(), Some("kept"));
+    assert_eq!(text_of(&ui, "when-handle").as_deref(), Some("yes"));
+    assert_eq!(text_of(&ui, "when-expr").as_deref(), Some("yes"));
+    assert_eq!(text_of(&ui, "if-handle").as_deref(), Some("then"));
+    assert_eq!(text_of(&ui, "page").as_deref(), Some("low"));
+    assert_eq!(text_of(&ui, "who").as_deref(), Some("ada"));
+    assert_eq!(text_of(&ui, "side").as_deref(), Some("left"));
+
+    shown.set(false);
+    page.set(2);
+    title.set(String::from("bea"));
+    side.set(Side::Right);
+    ui.update(VIEWPORT);
+
+    assert_eq!(text_of(&ui, "show-handle").as_deref(), Some("kept"));
+    assert!(ui.find_by_key("when-handle").is_none());
+    assert!(ui.find_by_key("when-expr").is_none());
+    assert_eq!(text_of(&ui, "if-handle").as_deref(), Some("else"));
+    assert_eq!(text_of(&ui, "page").as_deref(), Some("high"));
+    assert_eq!(text_of(&ui, "who").as_deref(), Some("bea"));
+    assert_eq!(text_of(&ui, "side").as_deref(), Some("right"));
 }
 
 #[test]

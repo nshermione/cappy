@@ -92,10 +92,14 @@ impl Component for App {
 }
 
 fn sound_panel(selected: Reactive<Tab>) -> Element {
-    select(selected, |tab| match tab {
-        Tab::Sound => element! { SoundTab() },
-        _ => fragment(Vec::<Element>::new()),
-    })
+    element! {
+        select (selected) {
+            Tab::Sound => {
+                SoundTab()
+            }
+            _ => {}
+        }
+    }
 }
 
 #[cfg(feature = "video")]
@@ -112,10 +116,14 @@ fn video_tab_button(_selected: Reactive<Tab>) -> Element {
 
 #[cfg(feature = "video")]
 fn video_panel(selected: Reactive<Tab>) -> Element {
-    select(selected, |tab| match tab {
-        Tab::Video => element! { VideoTab() },
-        _ => fragment(Vec::<Element>::new()),
-    })
+    element! {
+        select (selected) {
+            Tab::Video => {
+                VideoTab()
+            }
+            _ => {}
+        }
+    }
 }
 
 #[cfg(not(feature = "video"))]

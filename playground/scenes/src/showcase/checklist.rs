@@ -58,7 +58,7 @@ impl Component for ChecklistTab {
                 { show_row() }
                 { branch_row() }
                 div(class = Class::ScrollList, key = "tasks") {
-                    for (task in :tasks, key = task.id) {
+                    for (task in tasks, key = task.id) {
                         { task_row(tasks, reactive(task)) }
                     }
                 }
