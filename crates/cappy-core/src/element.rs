@@ -16,7 +16,7 @@ use crate::bitmap::ObjectFit;
 use crate::canvas::{Canvas, CanvasDraw, CanvasFrame, CanvasTick};
 use crate::clipboard::Clipboard;
 use crate::image_source::ImageSource;
-use crate::prop::{ByHandle, ByValue, PropInput};
+use crate::prop::{ByClosure, ByDynamic, ByHandle, ByValue, PropInput};
 use crate::reactive::{Reactive, RetirePlaceholder};
 use crate::sound::{SoundClip, SoundPlayback};
 use crate::{ClickEvent, ImeEvent, KeyEvent, PointerEvent};
@@ -134,69 +134,120 @@ impl IntoGain<ByHandle> for Reactive<f32> {
     }
 }
 
-/// A static string, or a [`Dynamic`] value. The closure may return a string or a [`Signal`] /
-/// [`Reactive`] string. A signal is read on each update and written on each edit.
-pub trait IntoInputValue {
+/// A static string, a `'static` closure, or a [`Dynamic`] value. The closure may return a string
+/// or a [`Signal`] / [`Reactive`] string. A signal is read on each update and written on each edit.
+///
+/// The marker is inferred.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not an input value",
+    label = "expected a string, a `'static` closure, or `Dynamic`",
+    note = "a closure is read again when a signal it reads changes, and must be `'static`. A `Signal<String>` or `Reactive<String>` it returns is written on each edit"
+)]
+pub trait IntoInputValue<Marker> {
     fn into_input_value(self) -> InputValue;
 }
 
-impl IntoInputValue for String {
+impl IntoInputValue<ByValue> for String {
     fn into_input_value(self) -> InputValue {
         InputValue::Fixed(self)
     }
 }
 
-impl IntoInputValue for &str {
+impl IntoInputValue<ByValue> for &str {
     fn into_input_value(self) -> InputValue {
         InputValue::Fixed(self.to_owned())
     }
 }
 
-impl<F, R> IntoInputValue for Dynamic<F>
+impl<F, R> IntoInputValue<ByClosure> for F
+where
+    F: Fn() -> R + 'static,
+    R: LiveText + 'static,
+{
+    fn into_input_value(self) -> InputValue {
+        bind_input_value(self)
+    }
+}
+
+impl<F, R> IntoInputValue<ByDynamic> for Dynamic<F>
 where
     F: Fn() -> R + 'static,
     R: LiveText + 'static,
 {
     fn into_input_value(self) -> InputValue {
         let Dynamic(source) = self;
-        let source = Rc::new(source);
-        let read = Rc::clone(&source);
-        InputValue::Bound {
-            read: Box::new(move || (*read)().read_text()),
-            write: Box::new(move |value| (*source)().write_text(value)),
-        }
+        bind_input_value(source)
     }
 }
 
-/// A fixed top-left, or a [`Dynamic`] one, for [`Element::place`].
-pub trait IntoPlace {
+fn bind_input_value<R>(source: impl Fn() -> R + 'static) -> InputValue
+where
+    R: LiveText + 'static,
+{
+    let source = Rc::new(source);
+    let read = Rc::clone(&source);
+    InputValue::Bound {
+        read: Box::new(move || (*read)().read_text()),
+        write: Box::new(move |value| (*source)().write_text(value)),
+    }
+}
+
+/// A fixed top-left, a `'static` closure, or a [`Dynamic`] one, for [`Element::place`].
+///
+/// The marker is inferred.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a place",
+    label = "expected a `Point`, a `'static` closure, or `Dynamic`",
+    note = "a closure is read again when a signal it reads changes, and must be `'static`"
+)]
+pub trait IntoPlace<Marker> {
     fn apply_place(self, element: &mut Element);
 }
 
-impl IntoPlace for Point {
+impl IntoPlace<ByValue> for Point {
     fn apply_place(self, element: &mut Element) {
         element.place = Some(self);
         element.place_binding = None;
     }
 }
 
-impl<F> IntoPlace for Dynamic<F>
+impl<F> IntoPlace<ByClosure> for F
+where
+    F: Fn() -> Point + 'static,
+{
+    fn apply_place(self, element: &mut Element) {
+        bind_place(element, self);
+    }
+}
+
+impl<F> IntoPlace<ByDynamic> for Dynamic<F>
 where
     F: Fn() -> Point + 'static,
 {
     fn apply_place(self, element: &mut Element) {
         let Dynamic(read) = self;
-        element.place = None;
-        element.place_binding = Some(Box::new(read));
+        bind_place(element, read);
     }
 }
 
-/// A fixed disabled flag, or a [`Dynamic`] one, for [`Element::disabled`].
-pub trait IntoDisabled {
+fn bind_place(element: &mut Element, read: impl Fn() -> Point + 'static) {
+    element.place = None;
+    element.place_binding = Some(Box::new(read));
+}
+
+/// A fixed disabled flag, a `'static` closure, or a [`Dynamic`] one, for [`Element::disabled`].
+///
+/// The marker is inferred.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a disabled flag",
+    label = "expected a `bool`, a `'static` closure, or `Dynamic`",
+    note = "a closure is read again when a signal it reads changes, and must be `'static`"
+)]
+pub trait IntoDisabled<Marker> {
     fn apply_disabled(self, element: &mut Element);
 }
 
-impl IntoDisabled for bool {
+impl IntoDisabled<ByValue> for bool {
     fn apply_disabled(self, element: &mut Element) {
         element.disabled = self;
         element.disabled_when = None;
@@ -207,58 +258,111 @@ impl IntoDisabled for bool {
     }
 }
 
-impl<F> IntoDisabled for Dynamic<F>
+impl<F> IntoDisabled<ByClosure> for F
+where
+    F: Fn() -> bool + 'static,
+{
+    fn apply_disabled(self, element: &mut Element) {
+        bind_disabled(element, self);
+    }
+}
+
+impl<F> IntoDisabled<ByDynamic> for Dynamic<F>
 where
     F: Fn() -> bool + 'static,
 {
     fn apply_disabled(self, element: &mut Element) {
         let Dynamic(read) = self;
-        element.disabled_when = Some(Box::new(read));
+        bind_disabled(element, read);
     }
 }
 
-/// A fixed caret index, or a [`Dynamic`] one, for [`Element::caret`].
-pub trait IntoCaret {
+fn bind_disabled(element: &mut Element, read: impl Fn() -> bool + 'static) {
+    element.disabled_when = Some(Box::new(read));
+}
+
+/// A fixed caret index, a `'static` closure, or a [`Dynamic`] one, for [`Element::caret`].
+///
+/// The marker is inferred.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a caret index",
+    label = "expected a `usize`, a `'static` closure, or `Dynamic`",
+    note = "a closure is read again when a signal it reads changes, and must be `'static`"
+)]
+pub trait IntoCaret<Marker> {
     fn add_caret(self, element: &mut Element);
 }
 
-impl IntoCaret for usize {
+impl IntoCaret<ByValue> for usize {
     fn add_caret(self, element: &mut Element) {
         element.caret = Some(self);
         element.caret_binding = None;
     }
 }
 
-impl<F> IntoCaret for Dynamic<F>
+impl<F> IntoCaret<ByClosure> for F
+where
+    F: Fn() -> usize + 'static,
+{
+    fn add_caret(self, element: &mut Element) {
+        bind_caret(element, self);
+    }
+}
+
+impl<F> IntoCaret<ByDynamic> for Dynamic<F>
 where
     F: Fn() -> usize + 'static,
 {
     fn add_caret(self, element: &mut Element) {
         let Dynamic(read) = self;
-        element.caret_binding = Some(Box::new(move || Some(read())));
+        bind_caret(element, read);
     }
 }
 
-/// A fixed selection, or a [`Dynamic`] one, for [`Element::selection`].
-pub trait IntoSelection {
+fn bind_caret(element: &mut Element, read: impl Fn() -> usize + 'static) {
+    element.caret_binding = Some(Box::new(move || Some(read())));
+}
+
+/// A fixed selection, a `'static` closure, or a [`Dynamic`] one, for [`Element::selection`].
+///
+/// The marker is inferred.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a selection",
+    label = "expected a `(usize, usize)`, a `'static` closure, or `Dynamic`",
+    note = "a closure is read again when a signal it reads changes, and must be `'static`"
+)]
+pub trait IntoSelection<Marker> {
     fn add_selection(self, element: &mut Element);
 }
 
-impl IntoSelection for (usize, usize) {
+impl IntoSelection<ByValue> for (usize, usize) {
     fn add_selection(self, element: &mut Element) {
         element.selection = Some(self);
         element.selection_binding = None;
     }
 }
 
-impl<F> IntoSelection for Dynamic<F>
+impl<F> IntoSelection<ByClosure> for F
+where
+    F: Fn() -> (usize, usize) + 'static,
+{
+    fn add_selection(self, element: &mut Element) {
+        bind_selection(element, self);
+    }
+}
+
+impl<F> IntoSelection<ByDynamic> for Dynamic<F>
 where
     F: Fn() -> (usize, usize) + 'static,
 {
     fn add_selection(self, element: &mut Element) {
         let Dynamic(read) = self;
-        element.selection_binding = Some(Box::new(move || Some(read())));
+        bind_selection(element, read);
     }
+}
+
+fn bind_selection(element: &mut Element, read: impl Fn() -> (usize, usize) + 'static) {
+    element.selection_binding = Some(Box::new(move || Some(read())));
 }
 
 /// Identity of one `#[slot]` field. The component stores the marker, not the child, so it stays
@@ -347,8 +451,8 @@ pub struct Element {
     pub(crate) on_pointer: Option<PointerHandler>,
     /// Primary press that landed outside this element. Runs after that press's click.
     pub(crate) on_dismiss: Option<ClickHandler>,
-    /// Fixed disabled flag. A [`disabled_when`](Element::disabled_when) binding overwrites this
-    /// after mount.
+    /// Fixed disabled flag. A closure or [`Dynamic`] value passed to [`disabled`](Self::disabled)
+    /// overwrites this after mount.
     pub(crate) disabled: bool,
     pub(crate) disabled_when: Option<DisabledBinding>,
     pub(crate) caret: Option<usize>,
@@ -374,16 +478,12 @@ pub fn div() -> Element {
     Element::new(ElementContent::Container)
 }
 
-/// A text leaf. A string never changes. A [`Dynamic`] closure (`:value` in `element!`) is
-/// recomputed when a signal it reads changes. A [`Signal`] or [`Reactive`] string is read
-/// without calling [`Signal::get`](crate::Signal::get).
-pub fn text(content: impl IntoText) -> Element {
+/// A text leaf. A string never changes. A closure, or a [`Dynamic`] closure (`:value` in
+/// `element!`), is recomputed when a signal it reads changes. The closure may return a string, or
+/// a [`Signal`] or [`Reactive`] string, which is read without calling
+/// [`Signal::get`](crate::Signal::get).
+pub fn text<M>(content: impl IntoText<M>) -> Element {
     content.into_text()
-}
-
-/// A text leaf whose content is recomputed whenever a signal it reads changes.
-pub fn text_dyn(content: impl Fn() -> String + 'static) -> Element {
-    text(Dynamic(content))
 }
 
 /// A single-line text field. Click to place the caret and type. `value = "hello"` stays as
@@ -739,32 +839,20 @@ impl Element {
     }
 
     /// Adds classes from a space-separated list, e.g. `"btn btn-primary"`, or a single typed
-    /// class from `#[derive(ClassName)]`. A [`Dynamic`] closure is recomputed whenever a signal it
-    /// reads changes; dynamic classes apply after static ones.
+    /// class from `#[derive(ClassName)]`. A closure or [`Dynamic`] value is recomputed whenever a
+    /// signal it reads changes; dynamic classes apply after static ones.
     #[must_use]
-    pub fn class(mut self, classes: impl IntoClasses) -> Self {
+    pub fn class<M>(mut self, classes: impl IntoClasses<M>) -> Self {
         classes.add_to(&mut self);
         self
     }
 
-    /// Classes recomputed whenever a signal they read changes. Applied after static classes.
+    /// Inline style, layered over the classes. A closure or [`Dynamic`] value is recomputed
+    /// whenever a signal it reads changes and layers over the fixed inline style.
     #[must_use]
-    pub fn class_dyn(self, classes: impl Fn() -> String + 'static) -> Self {
-        self.class(Dynamic(classes))
-    }
-
-    /// Inline style, layered over the classes. A [`Dynamic`] closure is recomputed whenever a
-    /// signal it reads changes and layers over the fixed inline style.
-    #[must_use]
-    pub fn style(mut self, style: impl IntoStyle) -> Self {
+    pub fn style<M>(mut self, style: impl IntoStyle<M>) -> Self {
         style.add_to(&mut self);
         self
-    }
-
-    /// Inline style recomputed whenever a signal it reads changes. Layered over `style`.
-    #[must_use]
-    pub fn style_dyn(self, refinement: impl Fn() -> StyleRefinement + 'static) -> Self {
-        self.style(Dynamic(refinement))
     }
 
     /// Stylesheet for this element only. Class names it defines win over the theme on this
@@ -820,11 +908,11 @@ impl Element {
 
     /// Top-left of an [`overlay`](Self::overlay), in viewport logical pixels.
     ///
-    /// A [`Point`](cappy_layout::Point) stays where it is. A [`Dynamic`] point is read again when
-    /// a signal it reads changes, and when a geometry key it reads changes. On an element that is
-    /// not an overlay, the point is kept and not used.
+    /// A [`Point`](cappy_layout::Point) stays where it is. A closure or [`Dynamic`] point is read
+    /// again when a signal it reads changes, and when a geometry key it reads changes. On an
+    /// element that is not an overlay, the point is kept and not used.
     #[must_use]
-    pub fn place(mut self, at: impl IntoPlace) -> Self {
+    pub fn place<M>(mut self, at: impl IntoPlace<M>) -> Self {
         at.apply_place(&mut self);
         self
     }
@@ -887,28 +975,30 @@ impl Element {
         self
     }
 
-    /// Caret byte index drawn on a text leaf. A [`Dynamic`] index is read again when its signals change.
+    /// Caret byte index drawn on a text leaf. A closure or [`Dynamic`] index is read again when its
+    /// signals change.
     #[must_use]
-    pub fn caret(mut self, index: impl IntoCaret) -> Self {
+    pub fn caret<M>(mut self, index: impl IntoCaret<M>) -> Self {
         index.add_caret(&mut self);
         self
     }
 
-    /// Selection byte range drawn on a text leaf.
+    /// Selection byte range drawn on a text leaf. A closure or [`Dynamic`] range is read again when
+    /// its signals change.
     #[must_use]
-    pub fn selection(mut self, range: impl IntoSelection) -> Self {
+    pub fn selection<M>(mut self, range: impl IntoSelection<M>) -> Self {
         range.add_selection(&mut self);
         self
     }
 
-    /// Replaces the input's value. A string is static. A [`Dynamic`] value (`:value` in `element!`)
-    /// is read again when it changes. A [`Signal`] or [`Reactive`] string returned from that closure
-    /// is written on each edit.
+    /// Replaces the input's value. A string is static. A closure or [`Dynamic`] value (`:value` in
+    /// `element!`) is read again when it changes. A [`Signal`] or [`Reactive`] string returned from
+    /// that closure is written on each edit.
     ///
     /// # Panics
     /// Panics when the element is not an input.
     #[must_use]
-    pub fn value(mut self, value: impl IntoInputValue) -> Self {
+    pub fn value<M>(mut self, value: impl IntoInputValue<M>) -> Self {
         self.input_spec().value = value.into_input_value();
         self
     }
@@ -967,18 +1057,12 @@ impl Element {
     }
 
     /// A disabled node does not hover, press, focus, or show the pointer cursor. An input also
-    /// does not edit. A [`Dynamic`](crate::Dynamic) flag is read again when a signal it reads
-    /// changes.
+    /// does not edit. A closure or [`Dynamic`](crate::Dynamic) flag is read again when a signal it
+    /// reads changes.
     #[must_use]
-    pub fn disabled(mut self, disabled: impl IntoDisabled) -> Self {
+    pub fn disabled<M>(mut self, disabled: impl IntoDisabled<M>) -> Self {
         disabled.apply_disabled(&mut self);
         self
-    }
-
-    /// Disables this node whenever `disabled` is true.
-    #[must_use]
-    pub fn disabled_when(self, disabled: impl Fn() -> bool + 'static) -> Self {
-        self.disabled(Dynamic(disabled))
     }
 
     fn input_spec(&mut self) -> &mut InputSpec {
@@ -1264,7 +1348,7 @@ impl DivBuilder {
     }
 
     #[must_use]
-    pub fn disabled(mut self, disabled: impl IntoDisabled + 'static) -> Self {
+    pub fn disabled<M>(mut self, disabled: impl IntoDisabled<M> + 'static) -> Self {
         self.disabled = Some(Box::new(move |element| disabled.apply_disabled(element)));
         self
     }
@@ -1276,7 +1360,7 @@ impl DivBuilder {
     }
 
     #[must_use]
-    pub fn place(mut self, at: impl IntoPlace + 'static) -> Self {
+    pub fn place<M>(mut self, at: impl IntoPlace<M> + 'static) -> Self {
         self.place = Some(Box::new(move |element| at.apply_place(element)));
         self
     }
@@ -1301,35 +1385,51 @@ impl IntoElement for DivBuilder {
     }
 }
 
-/// `element!` `text` builder. [`open`](TextBuilder::open) has no content yet, so only
-/// [`TextBuilder::content`] implements [`IntoElement`].
+/// `element!` `text` builder. [`open`](TextBuilder::open) has no content yet, so only a builder
+/// that received [`content`](TextBuilder::content) implements [`IntoElement`].
 #[doc(hidden)]
-pub struct TextBuilder<T> {
+pub struct TextBuilder<T, M = ()> {
     content: T,
+    _marker: PhantomData<fn() -> M>,
 }
 
 impl TextBuilder<()> {
     #[must_use]
     pub fn open() -> Self {
-        Self { content: () }
+        Self {
+            content: (),
+            _marker: PhantomData,
+        }
     }
 }
 
-impl<T> TextBuilder<T> {
+impl<T, M0> TextBuilder<T, M0> {
     #[must_use]
-    pub fn content<U>(self, content: U) -> TextBuilder<U> {
-        TextBuilder { content }
+    pub fn content<U, M>(self, content: U) -> TextBuilder<U, M>
+    where
+        U: IntoText<M>,
+    {
+        TextBuilder {
+            content,
+            _marker: PhantomData,
+        }
     }
 
     /// Same setter as [`content`](Self::content). `value = "..."` is static. `:value = ...` is
     /// dynamic: a string expression, or a [`Signal`] / [`Reactive`] string.
     #[must_use]
-    pub fn value<U>(self, value: U) -> TextBuilder<U> {
-        TextBuilder { content: value }
+    pub fn value<U, M>(self, value: U) -> TextBuilder<U, M>
+    where
+        U: IntoText<M>,
+    {
+        self.content(value)
     }
 }
 
-impl<T: IntoText> IntoElement for TextBuilder<T> {
+impl<T, M> IntoElement for TextBuilder<T, M>
+where
+    T: IntoText<M>,
+{
     fn into_element(self) -> Element {
         text(self.content)
     }
@@ -1378,14 +1478,15 @@ impl<T: Into<ImageSource>> IntoElement for ImageBuilder<T> {
 /// `element!` `input` builder. [`InputBuilder::open`] starts empty; [`InputBuilder::value`]
 /// replaces that.
 #[doc(hidden)]
-pub struct InputBuilder<T> {
+pub struct InputBuilder<T, M = ()> {
     value: T,
     placeholder: String,
     on_input: Option<InputHandler>,
     on_submit: Option<InputHandler>,
-    disabled: bool,
+    disabled: Option<Box<dyn FnOnce(&mut Element)>>,
     multiline: bool,
     mask: bool,
+    _marker: PhantomData<fn() -> M>,
 }
 
 impl InputBuilder<()> {
@@ -1396,16 +1497,20 @@ impl InputBuilder<()> {
             placeholder: String::new(),
             on_input: None,
             on_submit: None,
-            disabled: false,
+            disabled: None,
             multiline: false,
             mask: false,
+            _marker: PhantomData,
         }
     }
 }
 
-impl<T> InputBuilder<T> {
+impl<T, M0> InputBuilder<T, M0> {
     #[must_use]
-    pub fn value<U>(self, value: U) -> InputBuilder<U> {
+    pub fn value<U, M>(self, value: U) -> InputBuilder<U, M>
+    where
+        U: IntoInputValue<M>,
+    {
         InputBuilder {
             value,
             placeholder: self.placeholder,
@@ -1414,6 +1519,7 @@ impl<T> InputBuilder<T> {
             disabled: self.disabled,
             multiline: self.multiline,
             mask: self.mask,
+            _marker: PhantomData,
         }
     }
 
@@ -1448,8 +1554,8 @@ impl<T> InputBuilder<T> {
     }
 
     #[must_use]
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
+    pub fn disabled<M>(mut self, disabled: impl IntoDisabled<M> + 'static) -> Self {
+        self.disabled = Some(Box::new(move |element| disabled.apply_disabled(element)));
         self
     }
 }
@@ -1460,22 +1566,50 @@ impl IntoElement for InputBuilder<()> {
     }
 }
 
-impl<T: IntoInputValue> IntoElement for InputBuilder<T> {
+impl<T> IntoElement for InputBuilder<T, ByValue>
+where
+    T: IntoInputValue<ByValue>,
+{
     fn into_element(self) -> Element {
-        let value = self.value.into_input_value();
-        let mut element = input();
-        element.input_spec().value = value;
-        apply_input_fields(
-            &mut element,
-            self.placeholder,
-            self.on_input,
-            self.on_submit,
-            self.disabled,
-            self.multiline,
-            self.mask,
-        );
-        element
+        valued_input(self)
     }
+}
+
+impl<T> IntoElement for InputBuilder<T, ByClosure>
+where
+    T: IntoInputValue<ByClosure>,
+{
+    fn into_element(self) -> Element {
+        valued_input(self)
+    }
+}
+
+impl<T> IntoElement for InputBuilder<T, ByDynamic>
+where
+    T: IntoInputValue<ByDynamic>,
+{
+    fn into_element(self) -> Element {
+        valued_input(self)
+    }
+}
+
+fn valued_input<T, M>(builder: InputBuilder<T, M>) -> Element
+where
+    T: IntoInputValue<M>,
+{
+    let value = builder.value.into_input_value();
+    let mut element = input();
+    element.input_spec().value = value;
+    apply_input_fields(
+        &mut element,
+        builder.placeholder,
+        builder.on_input,
+        builder.on_submit,
+        builder.disabled,
+        builder.multiline,
+        builder.mask,
+    );
+    element
 }
 
 fn finish_input(builder: InputBuilder<()>, value: String) -> Element {
@@ -1497,18 +1631,21 @@ fn apply_input_fields(
     placeholder: String,
     on_input: Option<InputHandler>,
     on_submit: Option<InputHandler>,
-    disabled: bool,
+    disabled: Option<Box<dyn FnOnce(&mut Element)>>,
     multiline: bool,
     mask: bool,
 ) {
-    let spec = element.input_spec();
-    spec.placeholder = placeholder;
-    spec.on_input = on_input;
-    spec.on_submit = on_submit;
-    spec.disabled = disabled;
-    spec.multiline = multiline;
-    spec.mask = mask;
-    element.disabled = disabled;
+    {
+        let spec = element.input_spec();
+        spec.placeholder = placeholder;
+        spec.on_input = on_input;
+        spec.on_submit = on_submit;
+        spec.multiline = multiline;
+        spec.mask = mask;
+    }
+    if let Some(apply) = disabled {
+        apply(element);
+    }
 }
 
 fn stamp_stylesheet(element: &mut Element, sheet: &Arc<Stylesheet>) {

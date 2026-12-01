@@ -11,7 +11,7 @@ use crate::{
     Signal, Singleton, SingletonOf, Slot, SoundBus, SoundClip, SoundPlayback, SurfaceCommand,
     SurfaceOptions, canvas, div, for_each, fragment, if_else, input, list_window, on_before_mount,
     on_before_unmount, on_mounted, on_unmounted, on_updated, play_sound, show, slot, sound,
-    sound_playback, text, text_dyn, use_metrics, use_store,
+    sound_playback, text, use_metrics, use_store,
 };
 use cappy_style::{
     Background, Color, Corners, Edges, FlexDirection, Overflow, SizeClass, StyleRefinement,
@@ -34,7 +34,7 @@ fn counter(count: Signal<i32>) -> Element {
     let label = count.clone();
     div().class("app").child(
         div().class("row").key("row").children([
-            text_dyn(move || format!("Count: {}", label.get())).key("label"),
+            text(move || format!("Count: {}", label.get())).key("label"),
             div()
                 .class("btn btn-primary")
                 .key("button")
@@ -401,14 +401,14 @@ fn dynamic_classes_and_styles_rebind() {
     let root = div().class("app").child(
         div()
             .key("chip")
-            .class_dyn(move || {
+            .class(move || {
                 if active_class.get() {
-                    "btn btn-primary".into()
+                    String::from("btn btn-primary")
                 } else {
-                    "btn".into()
+                    String::from("btn")
                 }
             })
-            .style_dyn(move || {
+            .style(move || {
                 let width = if active_style.get() { 120 } else { 80 };
                 StyleRefinement::default().width(width)
             }),
@@ -470,7 +470,7 @@ fn shadow_repaint_covers_the_old_box_and_the_new_ink() {
     let cx = context();
     let offset = cx.signal(0.0_f32);
     let offset_for_style = offset.clone();
-    let root = div().child(div().key("card").style_dyn(move || {
+    let root = div().child(div().key("card").style(move || {
         StyleRefinement::default()
             .margin(40)
             .size(40)
@@ -500,7 +500,7 @@ fn a_background_change_without_a_shadow_stays_inside_the_box() {
     let cx = context();
     let dark = cx.signal(false);
     let dark_for_style = dark.clone();
-    let root = div().child(div().key("card").style_dyn(move || {
+    let root = div().child(div().key("card").style(move || {
         let color = if dark_for_style.get() {
             Color::BLACK
         } else {
@@ -912,7 +912,7 @@ fn show_hides_without_dropping_state() {
                 let count = cx_view.signal(1);
                 state_slot.borrow_mut().replace(count.clone());
                 let label_text = label_text.clone();
-                text_dyn(move || format!("{}:{}", label_text.get(), count.get())).key("body")
+                text(move || format!("{}:{}", label_text.get(), count.get())).key("body")
             },
         ),
         text("tail").key("tail"),
@@ -993,12 +993,12 @@ fn if_else_disposes_the_branch_it_leaves() {
                     let inner = cx_view.signal(9);
                     slot.borrow_mut().replace(inner);
                     let left_text = left_text.clone();
-                    text_dyn(move || left_text.get().to_string()).key("branch")
+                    text(move || left_text.get().to_string()).key("branch")
                 }
             },
             move || {
                 let right_text = right_text.clone();
-                text_dyn(move || right_text.get().to_string()).key("branch")
+                text(move || right_text.get().to_string()).key("branch")
             },
         ),
         text("tail").key("tail"),
@@ -1115,7 +1115,7 @@ fn for_keeps_rows_by_key() {
                 move |item: Signal<Row>| {
                     captured.borrow_mut().push(item.clone());
                     let key = item.with_untracked(|row| row.id.to_string());
-                    text_dyn(move || item.with(|row| row.title.clone())).key(key)
+                    text(move || item.with(|row| row.title.clone())).key(key)
                 }
             },
         ),
@@ -1256,7 +1256,7 @@ fn switching_if_disposes_hidden_show_rows_and_nested_if() {
                             let shown_text = shown_text.clone();
                             move || {
                                 let shown_text = shown_text.clone();
-                                text_dyn(move || shown_text.get()).key("hidden-show")
+                                text(move || shown_text.get()).key("hidden-show")
                             }
                         },
                     ),
@@ -1276,7 +1276,7 @@ fn switching_if_disposes_hidden_show_rows_and_nested_if() {
                             let rows = Rc::clone(&rows);
                             move |item: Signal<Row>| {
                                 rows.borrow_mut().push(item.clone());
-                                text_dyn(move || item.with(|row| row.title.clone()))
+                                text(move || item.with(|row| row.title.clone()))
                             }
                         },
                     ),
@@ -1289,7 +1289,7 @@ fn switching_if_disposes_hidden_show_rows_and_nested_if() {
                                 let state = cx_view.signal(3);
                                 inner_state.borrow_mut().replace(state);
                                 let nested_text = nested_text.clone();
-                                text_dyn(move || nested_text.get()).key("nested")
+                                text(move || nested_text.get()).key("nested")
                             }
                         },
                         || text("no"),
@@ -1358,8 +1358,8 @@ fn switching_branches_and_rows_reuses_slots() {
     let mut ui = settled(div().children([
         if_else(
             move || flag_branch.get(),
-            || text_dyn(|| "yes".to_owned()).key("branch"),
-            || text_dyn(|| "no".to_owned()).key("branch"),
+            || text(|| "yes".to_owned()).key("branch"),
+            || text(|| "no".to_owned()).key("branch"),
         ),
         for_each(
             move |visit| {
@@ -1370,7 +1370,7 @@ fn switching_branches_and_rows_reuses_slots() {
                 });
             },
             |item| item,
-            |item| text_dyn(move || item.get().to_string()),
+            |item| text(move || item.get().to_string()),
         ),
     ]));
     let nodes = ui.node_slots();
@@ -1411,8 +1411,8 @@ fn add_and_drop_returns_resources_to_the_baseline() {
             let shown = flag.clone();
             let id = item.get_untracked();
             div().key(format!("row-{id}")).children([
-                text_dyn(move || item.get().to_string()).key(format!("label-{id}")),
-                text_dyn(move || {
+                text(move || item.get().to_string()).key(format!("label-{id}")),
+                text(move || {
                     if shown.get() {
                         "on".to_owned()
                     } else {
@@ -1532,7 +1532,7 @@ fn shrinking_the_list_drops_rows_past_the_end_and_updates_text() {
         move |index| {
             built.set(built.get() + 1);
             let source = source.clone();
-            text_dyn(move || source.with(|list| list.get(index).cloned().unwrap_or_default()))
+            text(move || source.with(|list| list.get(index).cloned().unwrap_or_default()))
                 .key(format!("row-{index}"))
         },
     ));
@@ -1594,7 +1594,7 @@ fn a_taller_scrollport_mounts_more_rows() {
         div().child(
             div()
                 .key("scroller")
-                .style_dyn(move || {
+                .style(move || {
                     StyleRefinement::default()
                         .direction(FlexDirection::Column)
                         .width(120)
@@ -1691,7 +1691,7 @@ fn scrolled_offset_probe(window: Element, read: Context) -> Element {
                     .overflow_y(Overflow::Auto),
             )
             .child(window),
-        text_dyn(move || {
+        text(move || {
             read.scroll_offset("scroller")
                 .map(|offset| format!("{}", offset.y as i32))
                 .unwrap_or_else(|| "none".into())
@@ -2208,11 +2208,11 @@ fn opacity_scales_the_fill_and_a_new_animate_replaces_the_tween() {
 }
 
 #[test]
-fn style_dyn_does_not_reset_a_running_opacity_tween() {
+fn style_does_not_reset_a_running_opacity_tween() {
     let cx = context();
     let red = cx.signal(false);
     let paint = red.clone();
-    let mut ui = settled(div().key("box").style_dyn(move || {
+    let mut ui = settled(div().key("box").style(move || {
         let color = if paint.get() {
             Color::rgb(255, 0, 0)
         } else {
@@ -2246,7 +2246,7 @@ fn a_finished_tween_stays_put_when_style_changes_later() {
     let cx = context();
     let wide = cx.signal(false);
     let width = wide.clone();
-    let mut ui = settled(div().key("box").style_dyn(move || {
+    let mut ui = settled(div().key("box").style(move || {
         StyleRefinement::default()
             .width(if width.get() { 80 } else { 40 })
             .height(20)
@@ -2650,14 +2650,14 @@ fn two_uis_share_a_signal_and_surface_commands_drain_once() {
     let primary_wakes = Rc::new(Cell::new(0));
     let secondary_wakes = Rc::new(Cell::new(0));
     let mut first = Ui::new(
-        text_dyn({
+        text({
             let count = count.clone();
             move || count.get().to_string()
         }),
         Theme::light(),
     );
     let mut second = Ui::new(
-        text_dyn({
+        text({
             let count = count.clone();
             move || count.get().to_string()
         }),
@@ -2798,7 +2798,7 @@ impl Component for HookTicker {
         let value = self.value.clone();
         on_updated(move || value.set(value.get_untracked() + 1));
         let value = self.value.clone();
-        text_dyn(move || value.get().to_string()).key("value")
+        text(move || value.get().to_string()).key("value")
     }
 }
 
@@ -3136,7 +3136,7 @@ fn on_mounted_outside_setup_panics() {
     on_mounted(|| {});
 }
 
-fn field(value: impl crate::IntoInputValue) -> (Element, Rc<RefCell<String>>) {
+fn field<M>(value: impl crate::IntoInputValue<M>) -> (Element, Rc<RefCell<String>>) {
     let seen = Rc::new(RefCell::new(String::new()));
     let slot = Rc::clone(&seen);
     let element = input()
@@ -3675,7 +3675,7 @@ fn external_signal_writes_replace_the_buffer_and_keep_a_caret_inside_it() {
 
 fn rect_label(cx: &Context, key: &'static str) -> Element {
     let read = cx.clone();
-    text_dyn(move || {
+    text(move || {
         read.node_rect(key)
             .map(|rect| format!("{}", rect.width as i32))
             .unwrap_or_else(|| "none".into())
@@ -3690,7 +3690,7 @@ fn a_binding_reads_the_laid_out_rect_and_updates_when_it_changes() {
     let mut ui = settled(
         div()
             .key("box")
-            .style_dyn(move || {
+            .style(move || {
                 StyleRefinement::default()
                     .width(width_style.get())
                     .height(40)
@@ -3752,7 +3752,7 @@ fn set_scroll_offset_jumps_wakes_the_host_and_a_binding_reads_it() {
     let mut ui = settled(
         div().children([
             scroll_column(Overflow::Auto),
-            text_dyn(move || {
+            text(move || {
                 read.scroll_offset("scroller")
                     .map(|offset| format!("{}", offset.y as i32))
                     .unwrap_or_else(|| "none".into())
@@ -3786,7 +3786,7 @@ fn a_rect_binding_does_not_rerun_when_only_scroll_changes() {
     let mut ui = settled(
         div().children([
             scroll_column(Overflow::Auto),
-            text_dyn(move || {
+            text(move || {
                 count.set(count.get() + 1);
                 read.node_rect("scroller")
                     .map(|rect| format!("{}", rect.height as i32))
@@ -4976,7 +4976,7 @@ fn display_none_on_a_roving_scope_returns_focus() {
             focus_mark("trigger", &current),
             div()
                 .focus_scope(FocusScope::Vertical)
-                .style_dyn(move || {
+                .style(move || {
                     if shown_read.get() {
                         StyleRefinement::default()
                     } else {
@@ -5175,7 +5175,7 @@ fn display_none_does_not_cancel_a_timeout() {
     let cx = context();
     let hidden = cx.signal(false);
     let flag = hidden.clone();
-    let mut ui = settled(div().key("box").style_dyn(move || {
+    let mut ui = settled(div().key("box").style(move || {
         if flag.get() {
             StyleRefinement::default().display(cappy_style::Display::None)
         } else {
@@ -5439,7 +5439,7 @@ fn changing_only_the_cursor_leaves_the_frame_idle() {
     let cx = context();
     let grab = cx.signal(false);
     let flag = grab.clone();
-    let mut ui = settled(div().key("box").style_dyn(move || {
+    let mut ui = settled(div().key("box").style(move || {
         let style = StyleRefinement::default().size(40);
         if flag.get() {
             style.cursor(CursorIcon::Grab)
@@ -5554,7 +5554,7 @@ fn changing_only_pointer_events_leaves_the_frame_idle() {
     let cx = context();
     let pass = cx.signal(false);
     let flag = pass.clone();
-    let mut ui = settled(div().key("box").style_dyn(move || {
+    let mut ui = settled(div().key("box").style(move || {
         let style = StyleRefinement::default().size(40).background(Color::BLACK);
         if flag.get() {
             style.pointer_events(PointerEvents::None)
@@ -5860,7 +5860,7 @@ fn a_canvas_frame_repaints_only_its_rect_and_skips_bindings() {
     let seen = Rc::clone(&calls);
     let mut ui = Ui::new(
         div().children([
-            text_dyn(move || {
+            text(move || {
                 seen.set(seen.get() + 1);
                 format!("{}", label.get())
             }),

@@ -44,7 +44,7 @@ pub use debug::DebugStats;
 pub use element::{
     Component, Element, FocusScope, IntoCaret, IntoElement, IntoInputValue, IntoSelection, Slot,
     canvas, div, for_each, fragment, if_else, image, input, list_window, show, slot, sound,
-    sound_playback, text, text_dyn, video,
+    sound_playback, text, video,
 };
 #[doc(hidden)]
 pub use element::{DivBuilder, ImageBuilder, InputBuilder, IntoGain, TextBuilder};
@@ -60,7 +60,7 @@ pub use paint::{
     TextPrimitive, VectorPrimitive, VideoPrimitive, image_placement, paint_bounds,
     rounded_box_distance, rounded_box_distance_corners, scale_about, spun_aabb, unspin_point,
 };
-pub use prop::{ByHandle, ByValue, PropInput};
+pub use prop::{ByClosure, ByDynamic, ByHandle, ByValue, PropInput};
 pub use reactive::{IntoReactive, Reactive, RetirePlaceholder, Signal};
 pub use sound::{
     MIX_CHANNELS, MIX_RATE, SoundBus, SoundClip, SoundOutput, SoundPlayback, SoundVoice,

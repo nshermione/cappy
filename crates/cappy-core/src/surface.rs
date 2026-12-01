@@ -3,7 +3,7 @@
 
 use crate::Context;
 use crate::element::{Element, IntoElement};
-use crate::reactive::runtime;
+use crate::reactive::{Signal, runtime};
 
 /// Identifies one popup surface requested from a [`Context`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -94,16 +94,18 @@ impl Context {
     }
 
     /// `true` after a fullscreen request until the host leaves fullscreen.
+    ///
+    /// A read inside a binding runs that binding again when fullscreen changes.
     pub fn is_fullscreen(&self) -> bool {
         let _ = self;
-        runtime().fullscreen.get()
+        fullscreen_slot().get()
     }
 
     /// Asks the host to fill the monitor. The video covers that screen.
     pub fn request_fullscreen(&self, on: bool) {
         let _ = self;
+        set_fullscreen(on);
         let runtime = runtime();
-        runtime.fullscreen.set(on);
         runtime.fullscreen_request.set(Some(on));
         runtime.wake_host();
     }
@@ -111,9 +113,8 @@ impl Context {
     /// The host calls this when fullscreen changes outside a UI request, such as Escape.
     pub fn note_fullscreen(&self, on: bool) {
         let _ = self;
-        let runtime = runtime();
-        runtime.fullscreen.set(on);
-        runtime.wake_host();
+        set_fullscreen(on);
+        runtime().wake_host();
     }
 
     /// One pending fullscreen change, if the UI asked for one.
@@ -127,5 +128,63 @@ impl Context {
         let id = runtime.next_surface.get().wrapping_add(1);
         runtime.next_surface.set(id);
         SurfaceId(id)
+    }
+}
+
+fn fullscreen_slot() -> Signal<bool> {
+    let runtime = runtime();
+    if let Some(signal) = *runtime.fullscreen_watch.borrow() {
+        return signal;
+    }
+    let signal = Signal::create_rooted(runtime.fullscreen.get());
+    *runtime.fullscreen_watch.borrow_mut() = Some(signal);
+    signal
+}
+
+fn set_fullscreen(on: bool) {
+    let runtime = runtime();
+    runtime.fullscreen.set(on);
+    let signal = fullscreen_slot();
+    if signal.get_untracked() != on {
+        signal.set(on);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Application, Context, Display, FrameInput, Theme, Ui, show, text};
+
+    #[test]
+    fn a_bound_fullscreen_read_hides_when_the_window_fills_the_screen() {
+        let _app = Application::new();
+        let mut ui = Ui::new(
+            show(
+                || !Context::current().is_fullscreen(),
+                || text("F12 toggles the repaint overlay").key("hint"),
+            ),
+            Theme::light(),
+        );
+        let viewport = FrameInput::new(200, 100, 1.0);
+        ui.update(viewport);
+        let hint = ui.find_by_key("hint").expect("hint");
+        assert_ne!(
+            ui.node_style(hint).expect("style").layout.display,
+            Display::None
+        );
+
+        Context::current().request_fullscreen(true);
+        ui.update(viewport);
+        let hint = ui.find_by_key("hint").expect("hint stays mounted");
+        let rect = ui.node_rect(hint).expect("rect");
+        assert!(
+            rect.width <= 0.5 && rect.height <= 0.5,
+            "the hint should leave the fullscreen picture, got {rect:?}"
+        );
+
+        Context::current().note_fullscreen(false);
+        ui.update(viewport);
+        let hint = ui.find_by_key("hint").expect("hint");
+        let rect = ui.node_rect(hint).expect("rect");
+        assert!(rect.width > 1.0, "the hint should return, got {rect:?}");
     }
 }

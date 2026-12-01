@@ -303,6 +303,8 @@ pub(crate) struct Runtime {
     pub(crate) next_surface: Cell<u64>,
     /// What the UI last asked the host to do with the OS fullscreen state.
     pub(crate) fullscreen: Cell<bool>,
+    /// Same flag as a signal, created on the first read so a binding can follow it.
+    pub(crate) fullscreen_watch: RefCell<Option<Signal<bool>>>,
     pub(crate) fullscreen_request: Cell<Option<bool>>,
     /// Geometry boards of the UIs whose update or event handler is running. The last one is current.
     geometry_boards: RefCell<Vec<Rc<GeometryBoard>>>,
@@ -1771,13 +1773,13 @@ mod tests {
 
     #[test]
     fn display_read_tracks_in_a_binding() {
-        use crate::{FrameInput, Theme, Ui, div, text_dyn};
+        use crate::{FrameInput, Theme, Ui, div, text};
 
         let context = context();
         let count = context.reactive(1_i64);
         let label_count = count.clone();
         let mut ui = Ui::new(
-            div().child(text_dyn(move || format!("{label_count}")).key("label")),
+            div().child(text(move || format!("{label_count}")).key("label")),
             Theme::light(),
         );
         let viewport = FrameInput::new(320, 240, 1.0);

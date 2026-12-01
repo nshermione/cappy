@@ -1,8 +1,9 @@
 //! Duration tweens for translation, opacity, fill color, scale and rotation.
 //!
 //! A tween owns one property: a destination and a duration, sampled from the value on screen.
-//! `class_dyn` and `style_dyn` do not read or write it. When the clock finishes, the property
-//! stays on the destination. [`Repeat::Loop`] and [`Repeat::PingPong`] keep the clock.
+//! A closure passed to [`Element::class`](crate::Element::class) or
+//! [`Element::style`](crate::Element::style) does not read or write it. When the clock finishes,
+//! the property stays on the destination. [`Repeat::Loop`] and [`Repeat::PingPong`] keep the clock.
 //! [`Motion::delay`] waits before the first cycle. [`Anim`] runs clips one after another or at
 //! the same time. Hiding or disposing the node clears it.
 

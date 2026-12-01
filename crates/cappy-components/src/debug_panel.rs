@@ -1,9 +1,7 @@
 //! A floating readout of [`DebugStats`](cappy_core::DebugStats). Mounting it subscribes to the
 //! stats signal, which is what makes the host start sampling.
 
-use cappy_core::{
-    Color, Component, Context, DebugStats, Element, Point, PointerEvents, div, text_dyn,
-};
+use cappy_core::{Color, Component, Context, DebugStats, Element, Point, PointerEvents, div, text};
 use cappy_dsl::style;
 
 /// Top-left overlay of the current frame stats.
@@ -35,7 +33,7 @@ impl Component for DebugPanel {
                 font_size: 12,
                 radius: 6,
             })
-            .child(text_dyn(move || format_stats(&stats.get())))
+            .child(text(move || format_stats(&stats.get())))
     }
 }
 

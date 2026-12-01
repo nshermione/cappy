@@ -1,6 +1,7 @@
-//! Values an element setter accepts either fixed or recomputed from signals. [`Dynamic`] marks the
-//! recomputed kind; `element!` wraps every `:field = value` and `name(:value)` in it, so a setter keeps
-//! one name for both.
+//! Values an element setter accepts either fixed, a `'static` closure, or [`Dynamic`].
+//! `element!` wraps every `:field = value` and `name(:value)` in [`Dynamic`]. A bare closure takes
+//! the same path. [`ByValue`](crate::ByValue), [`ByClosure`](crate::ByClosure) and
+//! [`ByDynamic`](crate::ByDynamic) are inferred, so a setter keeps one name for all three.
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -8,6 +9,7 @@ use std::sync::Arc;
 use cappy_style::{ClassName, StyleRefinement};
 
 use crate::element::{ClassBinding, Element, ElementContent, StyleBinding};
+use crate::prop::{ByClosure, ByDynamic, ByValue};
 use crate::reactive::{Reactive, Signal};
 
 /// A value recomputed by calling the closure again whenever a signal it read changes.
@@ -68,88 +70,148 @@ impl LiveText for Reactive<String> {
     }
 }
 
-/// Content for [`text`](crate::text): a string, or a [`Dynamic`] closure returning one.
-pub trait IntoText {
+/// Content for [`text`](crate::text): a string, a `'static` closure, or a [`Dynamic`] closure.
+///
+/// The marker is inferred. A closure is read again when a signal it reads changes. It may return
+/// a string, or a [`Signal`] / [`Reactive`] string.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not text",
+    label = "expected a string, a `'static` closure, or `Dynamic`",
+    note = "a closure is read again when a signal it reads changes, and must be `'static`. It may return a string, `Signal<String>`, or `Reactive<String>`"
+)]
+pub trait IntoText<Marker> {
     fn into_text(self) -> Element;
 }
 
-impl<T: Into<Arc<str>>> IntoText for T {
+impl<T: Into<Arc<str>>> IntoText<ByValue> for T {
     fn into_text(self) -> Element {
         Element::new(ElementContent::StaticText(self.into()))
     }
 }
 
-impl<F, R> IntoText for Dynamic<F>
+impl<F, R> IntoText<ByClosure> for F
+where
+    F: Fn() -> R + 'static,
+    R: LiveText,
+{
+    fn into_text(self) -> Element {
+        bind_text(move || self().read_text())
+    }
+}
+
+impl<F, R> IntoText<ByDynamic> for Dynamic<F>
 where
     F: Fn() -> R + 'static,
     R: LiveText,
 {
     fn into_text(self) -> Element {
         let Dynamic(content) = self;
-        Element::new(ElementContent::DynamicText(Box::new(move || {
-            content().read_text()
-        })))
+        bind_text(move || content().read_text())
     }
 }
 
-/// Classes for [`Element::class`]: a space-separated list or a typed class, or a [`Dynamic`]
-/// closure returning one.
-pub trait IntoClasses {
+fn bind_text(read: impl Fn() -> String + 'static) -> Element {
+    Element::new(ElementContent::DynamicText(Box::new(read)))
+}
+
+/// Classes for [`Element::class`]: a space-separated list or a typed class, a `'static` closure
+/// returning one, or a [`Dynamic`] closure.
+///
+/// The marker is inferred. Dynamic classes apply after static ones.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a class list",
+    label = "expected a class string, a `'static` closure, or `Dynamic`",
+    note = "a closure is read again when a signal it reads changes, and must be `'static`"
+)]
+pub trait IntoClasses<Marker> {
     fn add_to(self, element: &mut Element);
 }
 
-impl<T: AsRef<str>> IntoClasses for T {
+impl<T: AsRef<str>> IntoClasses<ByValue> for T {
     fn add_to(self, element: &mut Element) {
         element.classes.extend(ClassName::parse_list(self.as_ref()));
     }
 }
 
-impl<F, R> IntoClasses for Dynamic<F>
+impl<F, R> IntoClasses<ByClosure> for F
+where
+    F: Fn() -> R + 'static,
+    R: AsRef<str>,
+{
+    fn add_to(self, element: &mut Element) {
+        bind_classes(element, move || ClassName::parse_list(self().as_ref()));
+    }
+}
+
+impl<F, R> IntoClasses<ByDynamic> for Dynamic<F>
 where
     F: Fn() -> R + 'static,
     R: AsRef<str>,
 {
     fn add_to(self, element: &mut Element) {
         let Dynamic(classes) = self;
-        let current = move || ClassName::parse_list(classes().as_ref());
-        let binding: ClassBinding = match element.class_binding.take() {
-            Some(previous) => Box::new(move || {
-                let mut names = previous();
-                names.extend(current());
-                names
-            }),
-            None => Box::new(current),
-        };
-        element.class_binding = Some(binding);
+        bind_classes(element, move || ClassName::parse_list(classes().as_ref()));
     }
 }
 
-/// Inline style for [`Element::style`]: a [`StyleRefinement`], or a [`Dynamic`] closure returning
-/// one.
-pub trait IntoStyle {
+fn bind_classes(element: &mut Element, current: impl Fn() -> Vec<ClassName> + 'static) {
+    let binding: ClassBinding = match element.class_binding.take() {
+        Some(previous) => Box::new(move || {
+            let mut names = previous();
+            names.extend(current());
+            names
+        }),
+        None => Box::new(current),
+    };
+    element.class_binding = Some(binding);
+}
+
+/// Inline style for [`Element::style`]: a [`StyleRefinement`], a `'static` closure returning one,
+/// or a [`Dynamic`] closure.
+///
+/// The marker is inferred. Dynamic style layers over the fixed inline style.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not inline style",
+    label = "expected a `StyleRefinement`, a `'static` closure, or `Dynamic`",
+    note = "a closure is read again when a signal it reads changes, and must be `'static`"
+)]
+pub trait IntoStyle<Marker> {
     fn add_to(self, element: &mut Element);
 }
 
-impl IntoStyle for StyleRefinement {
+impl IntoStyle<ByValue> for StyleRefinement {
     fn add_to(self, element: &mut Element) {
         element.style.merge(&self);
     }
 }
 
-impl<F> IntoStyle for Dynamic<F>
+impl<F> IntoStyle<ByClosure> for F
+where
+    F: Fn() -> StyleRefinement + 'static,
+{
+    fn add_to(self, element: &mut Element) {
+        bind_style(element, self);
+    }
+}
+
+impl<F> IntoStyle<ByDynamic> for Dynamic<F>
 where
     F: Fn() -> StyleRefinement + 'static,
 {
     fn add_to(self, element: &mut Element) {
         let Dynamic(current) = self;
-        let binding: StyleBinding = match element.style_binding.take() {
-            Some(previous) => Box::new(move || {
-                let mut refinement = previous();
-                refinement.merge(&current());
-                refinement
-            }),
-            None => Box::new(current),
-        };
-        element.style_binding = Some(binding);
+        bind_style(element, current);
     }
+}
+
+fn bind_style(element: &mut Element, current: impl Fn() -> StyleRefinement + 'static) {
+    let binding: StyleBinding = match element.style_binding.take() {
+        Some(previous) => Box::new(move || {
+            let mut refinement = previous();
+            refinement.merge(&current());
+            refinement
+        }),
+        None => Box::new(current),
+    };
+    element.style_binding = Some(binding);
 }

@@ -68,8 +68,8 @@ pub mod prelude {
         UpdateOutcome, VideoSource, VoiceHandle, WindowMetrics, YuvPlanes, asset_path, canvas, div,
         for_each, fragment, hex, if_else, image, input, linear, list_window, on, on_before_mount,
         on_before_unmount, on_mounted, on_unmounted, on_updated, percent, play_sound, reactive,
-        shadow, show, slot, sound, sound_playback, text, text_dyn, use_local_store, use_metrics,
-        use_store, video,
+        shadow, show, slot, sound, sound_playback, text, use_local_store, use_metrics, use_store,
+        video,
     };
     pub use cappy_core::{Anim, AnimHandle, Canvas, CanvasFrame, CanvasTick, Ease, Motion, Repeat};
     pub use cappy_dsl::{element, style};

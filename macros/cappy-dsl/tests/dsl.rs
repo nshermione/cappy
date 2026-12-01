@@ -1,6 +1,6 @@
 use cappy_core::{
     Application, Color, ColorToken, Component, Context, Element, FrameInput, Radius, Space,
-    StyleRefinement, Theme, Ui, div, text, text_dyn,
+    StyleRefinement, Theme, Ui, div, text,
 };
 use cappy_dsl::{element, style};
 
@@ -375,7 +375,7 @@ fn control_flow_macros_mount_show_if_and_for() {
                 show (:open_visible.get()) {
                     {{
                         let open_text = open_text.clone();
-                        text_dyn(move || format!("open {}", open_text.get())).key("panel")
+                        text(move || format!("open {}", open_text.get())).key("panel")
                     }}
                 }
                 if (:ready_branch.get()) {
@@ -383,7 +383,7 @@ fn control_flow_macros_mount_show_if_and_for() {
                 } else {
                     {{
                         let mode_branch = mode_branch.clone();
-                        text_dyn(move || {
+                        text(move || {
                             if mode_branch.get() == 1 {
                                 "mid".to_owned()
                             } else {

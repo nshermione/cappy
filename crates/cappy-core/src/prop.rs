@@ -1,6 +1,8 @@
 //! Assigns a component prop from either a plain value or an existing [`Reactive`] handle.
 //!
 //! [`ByValue`] and [`ByHandle`] are inferred. Callers write `prop_a(value)` and do not name them.
+//! [`ByClosure`] and [`ByDynamic`] are the same kind of marker for element setters: a `'static`
+//! closure, or the [`Dynamic`](crate::Dynamic) wrapper `element!` emits. Callers do not name them.
 
 use crate::Reactive;
 
@@ -17,7 +19,19 @@ pub trait PropInput<T: 'static, Marker> {
 pub struct ByHandle;
 
 /// Marker for [`PropInput`]: [`Reactive::set`](crate::Reactive::set) the converted value.
+///
+/// Also marks a fixed value on an element setter. Inferred.
 pub struct ByValue;
+
+/// Marker for an element setter: a `'static` closure, read again when a signal it reads changes.
+///
+/// Inferred. Callers pass the closure and do not name this type.
+pub struct ByClosure;
+
+/// Marker for an element setter: a [`Dynamic`](crate::Dynamic) wrapper.
+///
+/// Inferred. `element!` wraps every `:field` value in [`Dynamic`](crate::Dynamic).
+pub struct ByDynamic;
 
 impl<T: 'static> PropInput<T, ByHandle> for Reactive<T> {
     fn apply(self, slot: &mut Reactive<T>) {
