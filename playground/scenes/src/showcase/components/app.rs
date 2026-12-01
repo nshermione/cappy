@@ -83,7 +83,9 @@ impl Component for App {
                 if (:app.debug.get()) {
                     DebugPanel()
                 }
-                text("F12 toggles the repaint overlay. Idle frames repaint nothing.", class = ThemeClass::Muted)
+                show (:!Context::current().is_fullscreen()) {
+                    text("F12 toggles the repaint overlay. Idle frames repaint nothing.", class = ThemeClass::Muted)
+                }
             }
         }
     }
