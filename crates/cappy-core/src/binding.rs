@@ -9,7 +9,7 @@ use std::sync::Arc;
 use cappy_style::{ClassName, StyleRefinement};
 
 use crate::element::{ClassBinding, Element, ElementContent, StyleBinding};
-use crate::prop::{ByClosure, ByDynamic, ByValue};
+use crate::prop::{ByClosure, ByDynamic, ByHandle, ByValue};
 use crate::reactive::{Reactive, Signal};
 
 /// A value recomputed by calling the closure again whenever a signal it read changes.
@@ -201,6 +201,43 @@ where
     fn add_to(self, element: &mut Element) {
         let Dynamic(current) = self;
         bind_style(element, current);
+    }
+}
+
+/// A value [`show`](crate::show), [`if_else`](crate::if_else), [`when`](crate::when), and
+/// [`select`](crate::select) can watch.
+///
+/// The marker is inferred. A [`Signal`] or [`Reactive`] is read with [`Signal::get`](crate::Signal::get).
+/// A `'static` closure is called as written. A plain value is not accepted: it would be captured once
+/// and never update.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be watched",
+    label = "expected a `Signal`, a `Reactive`, or a `'static` closure",
+    note = "a plain value is read once and would not update. Pass the signal, or a closure that reads it"
+)]
+pub trait IntoWatch<T, Marker> {
+    /// Stores a read of this value. The flow calls it again when a signal that read subscribed changes.
+    fn into_watch(self) -> Box<dyn Fn() -> T>;
+}
+
+impl<T: Clone + 'static> IntoWatch<T, ByHandle> for Signal<T> {
+    fn into_watch(self) -> Box<dyn Fn() -> T> {
+        Box::new(move || self.get())
+    }
+}
+
+impl<T: Clone + 'static> IntoWatch<T, ByHandle> for Reactive<T> {
+    fn into_watch(self) -> Box<dyn Fn() -> T> {
+        Box::new(move || self.get())
+    }
+}
+
+impl<T: 'static, F> IntoWatch<T, ByClosure> for F
+where
+    F: Fn() -> T + 'static,
+{
+    fn into_watch(self) -> Box<dyn Fn() -> T> {
+        Box::new(self)
     }
 }
 

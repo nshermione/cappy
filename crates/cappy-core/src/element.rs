@@ -1,7 +1,7 @@
 //! Declarative description of a UI tree. An [`Element`] is mounted into a [`crate::Ui`] once.
-//! Text, class and style bindings keep running after that. [`show`](crate::show), [`if_else`],
-//! [`for_each`] and [`list_window`] can still change structure: `show` only hides, and the others
-//! dispose the parts they remove.
+//! Text, class and style bindings keep running after that. [`show`](crate::show), [`when`],
+//! [`if_else`], [`select`], [`for_each`] and [`list_window`] can still change structure: `show`
+//! only hides, and the others dispose the parts they remove.
 
 use std::fmt;
 use std::marker::PhantomData;
@@ -11,7 +11,7 @@ use std::sync::Arc;
 use cappy_layout::Point;
 use cappy_style::{ClassName, StyleRefinement, Stylesheet};
 
-use crate::binding::{Dynamic, IntoClasses, IntoStyle, IntoText, LiveText};
+use crate::binding::{Dynamic, IntoClasses, IntoStyle, IntoText, IntoWatch, LiveText};
 use crate::bitmap::ObjectFit;
 use crate::canvas::{Canvas, CanvasDraw, CanvasFrame, CanvasTick};
 use crate::clipboard::Clipboard;
@@ -602,43 +602,84 @@ where
 /// Mounts `view` once. When `when` is false the nodes stay, with their signals and bindings, but
 /// layout treats them as [`Display::None`](cappy_style::Display::None).
 ///
-/// `when` is the only value this node tracks. `view` runs outside that tracking, so signals it
-/// reads subscribe on their own bindings. Hiding does not dispose anything. A parent `if_else` or
-/// `for_each` that drops this `show` disposes it, hidden or not. Keep [`slot`] out of `view`:
+/// `when` is the only value this node tracks. Pass a [`Signal`](crate::Signal) or
+/// [`Reactive`](crate::Reactive) bool and it is read for you, or a `'static` closure for a larger
+/// expression. `view` runs outside that tracking, so signals it reads subscribe on their own
+/// bindings. Hiding does not dispose anything. A parent [`when`], [`if_else`], [`select`], or
+/// [`for_each`] that drops this `show` disposes it, hidden or not. Keep [`slot`] out of `view`:
 /// slots are filled before mount.
 #[must_use]
-pub fn show<View, Node>(when: impl Fn() -> bool + 'static, view: View) -> Element
+pub fn show<Marker, When, View, Node>(when: When, view: View) -> Element
 where
+    When: IntoWatch<bool, Marker>,
     View: Fn() -> Node + 'static,
     Node: IntoElement,
 {
     Element::new(ElementContent::Flow(crate::ui::flow::show_spec(
-        when,
+        when.into_watch(),
         move || view().into_element(),
     )))
 }
 
-/// Keeps the branch `when` selects and disposes the other one, including every nested `show`,
-/// `for_each` and `if_else`. Coming back mounts that branch again.
+/// Mounts `view` while `when` is true and disposes it when `when` is false.
 ///
-/// `when` is the only value this node tracks. Both builders run outside that tracking.
-/// Keep [`slot`] out of either branch: slots are filled before mount.
+/// This is [`if_else`] with an empty else. `when` is a bool [`Signal`](crate::Signal),
+/// [`Reactive`](crate::Reactive), or a `'static` closure. `view` runs outside that tracking.
+/// Coming back to true mounts `view` again. Keep [`slot`] out of `view`: slots are filled before mount.
 #[must_use]
-pub fn if_else<Then, ThenNode, Else, ElseNode>(
-    when: impl Fn() -> bool + 'static,
+pub fn when<Marker, When, View, Node>(when: When, view: View) -> Element
+where
+    When: IntoWatch<bool, Marker>,
+    View: Fn() -> Node + 'static,
+    Node: IntoElement,
+{
+    if_else(when, view, || fragment(Vec::<Element>::new()))
+}
+
+/// Keeps the branch `when` selects and disposes the other one, including every nested [`show`],
+/// [`when`], [`select`], and [`for_each`]. Coming back mounts that branch again.
+///
+/// `when` is the only value this node tracks. Pass a [`Signal`](crate::Signal) or
+/// [`Reactive`](crate::Reactive) bool, or a `'static` closure. Both builders run outside that
+/// tracking. Keep [`slot`] out of either branch: slots are filled before mount.
+#[must_use]
+pub fn if_else<Marker, When, Then, ThenNode, Else, ElseNode>(
+    when: When,
     then_branch: Then,
     else_branch: Else,
 ) -> Element
 where
+    When: IntoWatch<bool, Marker>,
     Then: Fn() -> ThenNode + 'static,
     ThenNode: IntoElement,
     Else: Fn() -> ElseNode + 'static,
     ElseNode: IntoElement,
 {
     Element::new(ElementContent::Flow(crate::ui::flow::branch_spec(
-        when,
+        when.into_watch(),
         move || then_branch().into_element(),
         move || else_branch().into_element(),
+    )))
+}
+
+/// Mounts the branch for the current key and disposes it when the key changes.
+///
+/// `read` is the only value this node tracks. Pass a [`Signal`](crate::Signal) or
+/// [`Reactive`](crate::Reactive) whose value is [`Clone`] and [`PartialEq`], or a `'static`
+/// closure that returns one. The key is compared by `==`. An equal key keeps the mounted branch.
+/// `view` receives that key and runs outside the tracking, so a signal it reads does not select
+/// again. Keep [`slot`] out of `view`: slots are filled before mount.
+#[must_use]
+pub fn select<T, Marker, Read, View, Node>(read: Read, view: View) -> Element
+where
+    T: Clone + PartialEq + 'static,
+    Read: IntoWatch<T, Marker>,
+    View: Fn(T) -> Node + 'static,
+    Node: IntoElement,
+{
+    Element::new(ElementContent::Flow(crate::ui::flow::select_spec(
+        read.into_watch(),
+        move |key| view(key).into_element(),
     )))
 }
 

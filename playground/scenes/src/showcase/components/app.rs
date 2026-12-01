@@ -92,12 +92,10 @@ impl Component for App {
 }
 
 fn sound_panel(selected: Reactive<Tab>) -> Element {
-    let open = selected;
-    if_else(
-        move || open.get() == Tab::Sound,
-        || element! { SoundTab() },
-        || fragment(Vec::<Element>::new()),
-    )
+    select(selected, |tab| match tab {
+        Tab::Sound => element! { SoundTab() },
+        _ => fragment(Vec::<Element>::new()),
+    })
 }
 
 #[cfg(feature = "video")]
@@ -114,12 +112,10 @@ fn video_tab_button(_selected: Reactive<Tab>) -> Element {
 
 #[cfg(feature = "video")]
 fn video_panel(selected: Reactive<Tab>) -> Element {
-    let open = selected;
-    if_else(
-        move || open.get() == Tab::Video,
-        || element! { VideoTab() },
-        || fragment(Vec::<Element>::new()),
-    )
+    select(selected, |tab| match tab {
+        Tab::Video => element! { VideoTab() },
+        _ => fragment(Vec::<Element>::new()),
+    })
 }
 
 #[cfg(not(feature = "video"))]

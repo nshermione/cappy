@@ -10,8 +10,8 @@ use crate::{
     ImeEvent, InputEvent, IntoElement, Key, KeyEvent, Modifiers, PointerButton, PointerPhase,
     Signal, Singleton, SingletonOf, Slot, SoundBus, SoundClip, SoundPlayback, SurfaceCommand,
     SurfaceOptions, canvas, div, for_each, fragment, if_else, input, list_window, on_before_mount,
-    on_before_unmount, on_mounted, on_unmounted, on_updated, play_sound, show, slot, sound,
-    sound_playback, text, use_metrics, use_store,
+    on_before_unmount, on_mounted, on_unmounted, on_updated, play_sound, select, show, slot, sound,
+    sound_playback, text, use_metrics, use_store, when,
 };
 use cappy_style::{
     Background, Color, Corners, Edges, FlexDirection, Overflow, SizeClass, StyleRefinement,
@@ -3059,6 +3059,211 @@ fn if_branch_unmounts_the_component_it_drops_and_releases_its_slot() {
                 },
             ));
             div().key(name)
+        }
+    }
+}
+
+#[test]
+fn show_follows_a_reactive_bool() {
+    let cx = context();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let flag = cx.reactive(true);
+    let log_view = Rc::clone(&log);
+    let mut ui = settled(show(flag, move || {
+        ShowHook {
+            log: Rc::clone(&log_view),
+        }
+        .into_element()
+    }));
+    let id = ui.find_by_key("box").unwrap();
+    assert!(!ui.nodes[id.index()].suppressed);
+    assert_eq!(log.borrow().as_slice(), ["mounted"]);
+    flag.set(false);
+    ui.update(VIEWPORT);
+    assert_eq!(ui.find_by_key("box"), Some(id));
+    assert!(ui.nodes[id.index()].suppressed);
+    assert_eq!(log.borrow().as_slice(), ["mounted"]);
+    flag.set(true);
+    ui.update(VIEWPORT);
+    assert_eq!(ui.find_by_key("box"), Some(id));
+    assert!(!ui.nodes[id.index()].suppressed);
+    assert_eq!(log.borrow().as_slice(), ["mounted"]);
+
+    #[derive(Clone)]
+    struct ShowHook {
+        log: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl Component for ShowHook {
+        fn setup(&self) -> Element {
+            on_mounted(phase(&self.log, "mounted"));
+            on_unmounted(phase(&self.log, "unmounted"));
+            div().key("box")
+        }
+    }
+}
+
+#[test]
+fn if_else_follows_a_reactive_bool() {
+    let cx = context();
+    let flag = cx.reactive(false);
+    let mut ui = settled(if_else(flag, || div().key("then"), || div().key("else")));
+    assert!(ui.find_by_key("else").is_some());
+    assert!(ui.find_by_key("then").is_none());
+    flag.set(true);
+    ui.update(VIEWPORT);
+    assert!(ui.find_by_key("then").is_some());
+    assert!(ui.find_by_key("else").is_none());
+}
+
+#[test]
+fn when_mounts_while_the_flag_is_set_and_disposes_when_it_clears() {
+    let cx = context();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let flag = cx.reactive(false);
+    let log_view = Rc::clone(&log);
+    let mut ui = settled(when(flag, move || {
+        WhenHook {
+            log: Rc::clone(&log_view),
+        }
+        .into_element()
+    }));
+    assert!(log.borrow().is_empty());
+    flag.set(true);
+    ui.update(VIEWPORT);
+    assert_eq!(log.borrow().as_slice(), ["mounted"]);
+    flag.set(true);
+    ui.update(VIEWPORT);
+    assert_eq!(log.borrow().as_slice(), ["mounted"]);
+    flag.set(false);
+    ui.update(VIEWPORT);
+    assert_eq!(log.borrow().as_slice(), ["mounted", "unmounted"]);
+    assert!(ui.find_by_key("when").is_none());
+    flag.set(true);
+    ui.update(VIEWPORT);
+    assert_eq!(log.borrow().as_slice(), ["mounted", "unmounted", "mounted"]);
+
+    #[derive(Clone)]
+    struct WhenHook {
+        log: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl Component for WhenHook {
+        fn setup(&self) -> Element {
+            on_mounted(phase(&self.log, "mounted"));
+            on_unmounted(phase(&self.log, "unmounted"));
+            div().key("when")
+        }
+    }
+}
+
+#[test]
+fn select_rebuilds_when_the_key_changes_and_keeps_an_equal_key() {
+    let cx = context();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let opened = cx.reactive(None::<Result<u8, String>>);
+    let log_view = Rc::clone(&log);
+    let mut ui = settled(select(opened, move |value| {
+        let name = match &value {
+            None => "wait",
+            Some(Ok(_)) => "ok",
+            Some(Err(_)) => "err",
+        };
+        SelectHook {
+            log: Rc::clone(&log_view),
+            name,
+        }
+        .into_element()
+    }));
+    assert_eq!(log.borrow().as_slice(), ["wait:mounted"]);
+    opened.set(Some(Ok(1)));
+    ui.update(VIEWPORT);
+    assert_eq!(
+        log.borrow().as_slice(),
+        ["wait:mounted", "wait:unmounted", "ok:mounted"]
+    );
+    opened.set(Some(Ok(1)));
+    ui.update(VIEWPORT);
+    assert_eq!(
+        log.borrow().as_slice(),
+        ["wait:mounted", "wait:unmounted", "ok:mounted"]
+    );
+    opened.set(Some(Err("missing".to_owned())));
+    ui.update(VIEWPORT);
+    assert_eq!(
+        log.borrow().as_slice(),
+        [
+            "wait:mounted",
+            "wait:unmounted",
+            "ok:mounted",
+            "ok:unmounted",
+            "err:mounted",
+        ]
+    );
+
+    #[derive(Clone)]
+    struct SelectHook {
+        log: Rc<RefCell<Vec<String>>>,
+        name: &'static str,
+    }
+
+    impl Component for SelectHook {
+        fn setup(&self) -> Element {
+            let name = self.name;
+            on_mounted(phase(
+                &self.log,
+                match name {
+                    "wait" => "wait:mounted",
+                    "ok" => "ok:mounted",
+                    _ => "err:mounted",
+                },
+            ));
+            on_unmounted(phase(
+                &self.log,
+                match name {
+                    "wait" => "wait:unmounted",
+                    "ok" => "ok:unmounted",
+                    _ => "err:unmounted",
+                },
+            ));
+            div().key(name)
+        }
+    }
+}
+
+#[test]
+fn select_does_not_subscribe_to_a_signal_read_only_in_the_view() {
+    let cx = context();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let page = cx.reactive(1_u8);
+    let extra = cx.signal(0_i32);
+    let log_view = Rc::clone(&log);
+    let extra_read = extra.clone();
+    let mut ui = settled(select(page, move |_page| {
+        let _ignored = extra_read.get();
+        PageHook {
+            log: Rc::clone(&log_view),
+        }
+        .into_element()
+    }));
+    assert_eq!(log.borrow().as_slice(), ["mounted"]);
+    assert_eq!(signal_subscriber_count(&extra), 0);
+    extra.set(4);
+    ui.update(VIEWPORT);
+    assert_eq!(log.borrow().as_slice(), ["mounted"]);
+    page.set(2);
+    ui.update(VIEWPORT);
+    assert_eq!(log.borrow().as_slice(), ["mounted", "mounted"]);
+
+    #[derive(Clone)]
+    struct PageHook {
+        log: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl Component for PageHook {
+        fn setup(&self) -> Element {
+            on_mounted(phase(&self.log, "mounted"));
+            div().key("page")
         }
     }
 }

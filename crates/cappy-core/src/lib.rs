@@ -35,7 +35,7 @@ pub use context::{
 };
 pub use lifecycle::{on_before_mount, on_before_unmount, on_mounted, on_unmounted, on_updated};
 
-pub use binding::{Dynamic, IntoClasses, IntoStyle, IntoText, LiveText};
+pub use binding::{Dynamic, IntoClasses, IntoStyle, IntoText, IntoWatch, LiveText};
 pub use bitmap::{ImageClip, ImageDecodeError, ImagePixels, ImagePixelsError, ObjectFit};
 pub use canvas::{Canvas, CanvasFrame, CanvasTick};
 pub use clipboard::{Clipboard, MemoryClipboard, NoopClipboard};
@@ -43,8 +43,8 @@ pub use damage::{Damage, DamageTracker, coalesce_regions};
 pub use debug::DebugStats;
 pub use element::{
     Component, Element, FocusScope, IntoCaret, IntoElement, IntoInputValue, IntoSelection, Slot,
-    canvas, div, for_each, fragment, if_else, image, input, list_window, show, slot, sound,
-    sound_playback, text, video,
+    canvas, div, for_each, fragment, if_else, image, input, list_window, select, show, slot, sound,
+    sound_playback, text, video, when,
 };
 #[doc(hidden)]
 pub use element::{DivBuilder, ImageBuilder, InputBuilder, IntoGain, TextBuilder};

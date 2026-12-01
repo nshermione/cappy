@@ -114,22 +114,18 @@ fn mounted_tone(
     again: Reactive<bool>,
     volume: Reactive<f32>,
 ) -> Element {
-    if_else(
-        move || mounted.get(),
-        move || {
-            let clip = clip.clone();
-            show(
-                move || !hidden.get(),
-                move || {
-                    sound(clip.clone())
-                        .volume(volume)
-                        .playing(playing)
-                        .repeat(again)
-                },
-            )
-        },
-        || fragment(Vec::<Element>::new()),
-    )
+    when(mounted, move || {
+        let clip = clip.clone();
+        show(
+            move || !hidden.get(),
+            move || {
+                sound(clip.clone())
+                    .volume(volume)
+                    .playing(playing)
+                    .repeat(again)
+            },
+        )
+    })
 }
 
 fn oneshot_row(shot: Reactive<Option<VoiceHandle>>) -> Element {

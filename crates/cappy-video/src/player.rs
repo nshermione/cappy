@@ -10,7 +10,7 @@ use cappy_core::{
     FlexDirection, IntoElement, Justify, Listener, Motion, ObjectFit, Overflow, Point,
     PointerButton, PointerEvents, PointerPhase, PropInput, Reactive, Rect, RetirePlaceholder,
     SoundBus, StyleRefinement, VideoMedia, VideoPicture, VideoQuality, VideoSource, YuvPlanes, div,
-    fragment, if_else, image, on_mounted, percent, reactive, show, text, video,
+    fragment, if_else, image, on_mounted, percent, reactive, select, show, text, video, when,
 };
 use cappy_dsl::element;
 
@@ -138,6 +138,7 @@ impl Player {
 impl Component for Player {
     fn setup(&self) -> Element {
         let opened: Reactive<Option<Result<VideoSource, String>>> = reactive(None);
+        let phase = Reactive::new(Opened::Waiting);
         let fill = reactive(false);
         let locator = self.locator.get();
         let hear = self.audio.get();
@@ -162,14 +163,15 @@ impl Component for Player {
                     *guard = Some(result);
                 }
             });
-            poll_open(slot, opened, ready.clone());
+            poll_open(slot, opened, phase, ready.clone());
         });
         let controls = self.controls;
         element! {
             div(key = "video-open", class = Class::Column) {
-                { if_else(
-                    move || opened.with(|value| value.is_some()),
-                    move || match opened.get() {
+                { select(phase, move |phase| match phase {
+                    Opened::Waiting => waiting_stage(),
+                    Opened::Failed(error) => text(error).key("video-error"),
+                    Opened::Ready(_) => match opened.get_untracked() {
                         Some(Ok(source)) => Stage {
                             source,
                             fill,
@@ -179,17 +181,24 @@ impl Component for Player {
                         Some(Err(error)) => text(error).key("video-error"),
                         None => waiting_stage(),
                     },
-                    || waiting_stage(),
-                ) }
+                }) }
             }
         }
         .style(shell_style())
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum Opened {
+    Waiting,
+    Failed(String),
+    Ready(u64),
+}
+
 fn poll_open(
     slot: Arc<Mutex<Option<Result<VideoSource, String>>>>,
     opened: Reactive<Option<Result<VideoSource, String>>>,
+    phase: Reactive<Opened>,
     ready: Listener<VideoSource>,
 ) {
     Context::current().timeout("video-open", Duration::from_millis(50), move || {
@@ -199,9 +208,14 @@ fn poll_open(
                 if let Ok(source) = &result {
                     ready.emit(source.clone());
                 }
+                let next = match &result {
+                    Ok(source) => Opened::Ready(source.id()),
+                    Err(error) => Opened::Failed(error.clone()),
+                };
                 opened.set(Some(result));
+                phase.set(next);
             }
-            None => poll_open(slot, opened, ready),
+            None => poll_open(slot, opened, phase, ready),
         }
     });
 }
@@ -263,7 +277,7 @@ impl Component for Stage {
             .class(Class::Column)
             .style(shell_style())
             .child(if_else(
-                move || stage_fill.get(),
+                stage_fill,
                 move || {
                     stage_view(
                         covered_source.clone(),
@@ -462,23 +476,19 @@ fn stage_view(
             move || pixels.get() == (0, 0),
             || spinner().overlay().place(loading_point),
         ))
-        .child(if_else(
-            move || controls.get(),
-            move || {
-                let bar = bar_chrome.clone();
-                let menu = menu_chrome.clone();
-                let bar_when = bar.clone();
-                let open = menu.settings;
-                fragment([
-                    show(
-                        move || bar_when.chrome_visible(over_stage.get()),
-                        move || control_bar(bar.clone()),
-                    ),
-                    show(move || open.get(), move || settings_menu(menu.clone())),
-                ])
-            },
-            || fragment(Vec::<Element>::new()),
-        ))
+        .child(when(controls, move || {
+            let bar = bar_chrome.clone();
+            let menu = menu_chrome.clone();
+            let bar_when = bar.clone();
+            let open = menu.settings;
+            fragment([
+                show(
+                    move || bar_when.chrome_visible(over_stage.get()),
+                    move || control_bar(bar.clone()),
+                ),
+                show(open, move || settings_menu(menu.clone())),
+            ])
+        }))
         .child(scrub_preview(chrome))
 }
 
@@ -905,19 +915,13 @@ fn settings_menu(chrome: Chrome) -> Element {
 fn menu_pages(chrome: Chrome) -> Element {
     let page = chrome.page;
     let root = chrome.clone();
-    if_else(
-        move || page.get() == MenuPage::Root,
-        move || menu_root(root.clone()),
-        move || {
-            let quality = chrome.clone();
-            let speed = chrome.clone();
-            if_else(
-                move || page.get() == MenuPage::Quality,
-                move || quality_page(quality.clone()),
-                move || speed_page(speed.clone()),
-            )
-        },
-    )
+    let quality = chrome.clone();
+    let speed = chrome;
+    select(page, move |page| match page {
+        MenuPage::Root => menu_root(root.clone()),
+        MenuPage::Quality => quality_page(quality.clone()),
+        MenuPage::Speed => speed_page(speed.clone()),
+    })
 }
 
 fn menu_root(chrome: Chrome) -> Element {

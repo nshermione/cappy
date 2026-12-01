@@ -517,6 +517,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "cappy-theme"
+version = "0.1.0"
+
+[[package]]
 name = "cappy-video"
 version = "0.1.0"
 dependencies = [

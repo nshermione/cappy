@@ -1,6 +1,6 @@
-//! `show`, `if` / `else`, `for` and the list window. Each block is one binding on the parent.
-//! `show` hides. `if`, `for` and the window dispose what they drop, walking every nested block
-//! the same way.
+//! `show`, `when`, `if` / `else`, `select`, `for` and the list window. Each block is one binding
+//! on the parent. `show` hides. `when`, `if`, `select`, `for` and the window dispose what they
+//! drop, walking every nested block the same way.
 
 use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
@@ -28,6 +28,7 @@ pub(crate) enum FlowSpec {
         then_branch: Box<dyn Fn() -> Element>,
         else_branch: Box<dyn Fn() -> Element>,
     },
+    Select(Box<dyn SelectRuntime>),
     Repeat(Box<dyn RepeatRuntime>),
     Window(WindowRuntime),
 }
@@ -52,6 +53,20 @@ pub(crate) fn branch_spec(
         then_branch: Box::new(then_branch),
         else_branch: Box::new(else_branch),
     }
+}
+
+pub(crate) fn select_spec<T>(
+    read: impl Fn() -> T + 'static,
+    view: impl Fn(T) -> Element + 'static,
+) -> FlowSpec
+where
+    T: Clone + PartialEq + 'static,
+{
+    FlowSpec::Select(Box::new(SelectState {
+        read: Box::new(read),
+        view: Box::new(view),
+        current: None,
+    }))
 }
 
 pub(crate) fn repeat_spec<T, K>(
@@ -96,6 +111,49 @@ pub(crate) fn window_spec(
     })
 }
 
+pub(crate) trait SelectRuntime {
+    fn sync(&mut self, ui: &mut Ui, flow: FlowId);
+}
+
+struct SelectState<T> {
+    read: Box<dyn Fn() -> T>,
+    view: Box<dyn Fn(T) -> Element>,
+    current: Option<T>,
+}
+
+impl<T> SelectRuntime for SelectState<T>
+where
+    T: Clone + PartialEq + 'static,
+{
+    fn sync(&mut self, ui: &mut Ui, id: FlowId) {
+        let binding = ui.flows[id.index()].binding;
+        let key = track(Observer::new(&ui.queue, binding), || (self.read)());
+        if ui.flows[id.index()].ready && self.current.as_ref() == Some(&key) {
+            return;
+        }
+        let parent = ui.flows[id.index()].parent;
+        let old_parts = std::mem::take(&mut ui.flows[id.index()].parts);
+        let old_owner = ui.flows[id.index()].owner.take();
+        ui.reflatten(parent);
+        ui.dispose_parts(old_parts);
+        if let Some(owner) = old_owner {
+            dispose_owner(&ui.queue.runtime, owner);
+        }
+        let guard = enter_owner(&ui.queue.runtime);
+        let owner = guard.id();
+        let element = (self.view)(key.clone());
+        drop(guard);
+        self.current = Some(key);
+        ui.flows[id.index()].owner = Some(owner);
+        ui.flows[id.index()].ready = true;
+        let suppressed = ui.flow_is_suppressed(id);
+        let parts = ui.adopt(parent, element, suppressed);
+        ui.flows[id.index()].parts = parts;
+        ui.reflatten(parent);
+        ui.refresh_pointer();
+    }
+}
+
 pub(crate) trait RepeatRuntime {
     fn reconcile(&mut self, ui: &mut Ui, flow: FlowId);
     fn dispose(&mut self, ui: &mut Ui);
@@ -130,6 +188,7 @@ pub(super) struct FlowState {
 enum FlowRuntime {
     Show(ShowRuntime),
     Branch(BranchRuntime),
+    Select(Box<dyn SelectRuntime>),
     Repeat(Box<dyn RepeatRuntime>),
     Window(WindowRuntime),
     Busy,
@@ -182,6 +241,7 @@ impl FlowSpec {
                 else_branch,
                 current: None,
             }),
+            Self::Select(runtime) => FlowRuntime::Select(runtime),
             Self::Repeat(runtime) => FlowRuntime::Repeat(runtime),
             Self::Window(runtime) => FlowRuntime::Window(runtime),
         }
@@ -662,6 +722,7 @@ impl Ui {
         match runtime {
             FlowRuntime::Show(state) => self.sync_show(id, state),
             FlowRuntime::Branch(state) => self.sync_branch(id, state),
+            FlowRuntime::Select(runtime) => self.sync_select(id, runtime),
             FlowRuntime::Repeat(runtime) => self.sync_repeat(id, runtime),
             FlowRuntime::Window(runtime) => self.sync_window(id, runtime),
             FlowRuntime::Busy => panic!("flow synced while it was already syncing"),
@@ -732,6 +793,12 @@ impl Ui {
         self.flows[id.index()].parts = parts;
         self.reflatten(parent);
         self.refresh_pointer();
+    }
+
+    fn sync_select(&mut self, id: FlowId, mut runtime: Box<dyn SelectRuntime>) {
+        runtime.sync(self, id);
+        self.flows[id.index()].runtime = FlowRuntime::Select(runtime);
+        self.flows[id.index()].ready = true;
     }
 
     fn sync_repeat(&mut self, id: FlowId, mut runtime: Box<dyn RepeatRuntime>) {
