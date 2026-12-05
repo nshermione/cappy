@@ -79,8 +79,7 @@ impl WindowSurface {
     ) -> Result<Self, SurfaceError> {
         #[cfg(debug_assertions)]
         cappy_host::memory_mark("gpu before instance");
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let instance = wgpu::Instance::new(instance_descriptor());
         #[cfg(debug_assertions)]
         cappy_host::memory_mark("gpu after instance");
         let surface = instance
@@ -258,6 +257,22 @@ impl WindowRenderer for WindowSurface {
     }
 }
 
+/// Windows drops the DWM redirection bitmap and presents through a DXGI flip-model swapchain.
+/// Vulkan does not fill that window, so the client area stays transparent. `WGPU_BACKEND` still wins.
+fn instance_descriptor() -> wgpu::InstanceDescriptor {
+    let descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+    #[cfg(target_os = "windows")]
+    let descriptor = if wgpu::Backends::from_env().is_none() {
+        wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::DX12,
+            ..descriptor
+        }
+    } else {
+        descriptor
+    };
+    descriptor
+}
+
 fn surface_config(
     surface: &wgpu::Surface<'_>,
     adapter: &wgpu::Adapter,
@@ -276,6 +291,14 @@ fn surface_config(
         config.format = srgb;
     }
     config.present_mode = wgpu::PresentMode::AutoVsync;
+    // The first advertised mode is often premultiplied. An opaque window must ignore alpha,
+    // or DWM composites the swapchain as translucent.
+    if capabilities
+        .alpha_modes
+        .contains(&wgpu::CompositeAlphaMode::Opaque)
+    {
+        config.alpha_mode = wgpu::CompositeAlphaMode::Opaque;
+    }
     // configure waits for the GPU to finish before it recreates the swapchain, so a second
     // buffered frame only adds latency while the window is changing size.
     config.desired_maximum_frame_latency = 1;
